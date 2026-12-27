@@ -5,7 +5,7 @@ category, pull fields out of a form. This plugin helps Claude set up the open so
 [ai-crystallization](https://github.com/pyultrasync/ai-crystallization) on one such call.
 
 The library records the call's inputs and answers and compares plain code with the model on real
-calls. After 20 matches and no misses, the code answers the inputs it covers. The model still
+calls. After 20 matches and no mismatch, the code answers the inputs it covers. The model still
 checks about 1 answer in 10, and one mismatch gives it the job back.
 
 ## What Claude does
