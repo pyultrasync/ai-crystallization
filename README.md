@@ -13,6 +13,10 @@
   <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python 3.12+">
 </p>
 
+<p align="center">
+  <a href="#set-it-up-with-your-ai-coding-agent"><img src="https://img.shields.io/badge/Set_it_up_with_your_AI_agent-copy_one_prompt-f7600e?style=for-the-badge" alt="Set it up with your AI agent: copy one prompt"></a>
+</p>
+
 Many applications ask a language model the same kind of question again and again. This Python
 library watches those calls and, when the answers prove regular, replaces the model with ordinary
 code for the inputs that code covers. Everything else still goes to the model.
@@ -20,6 +24,37 @@ code for the inputs that code covers. Everything else still goes to the model.
 It is for developers who already have a Python function that calls a model for a typed answer:
 pick a category, normalise a date, pull three fields out of a form. You add one decorator. There is
 no agent framework, and the callers of your function do not change.
+
+## Set it up with your AI coding agent
+
+**Copy this prompt, paste it into your agent, and it does the setup.** It finds one suitable call in
+your project, shows you what it would change, and waits for your yes.
+
+```text
+Set up ai-crystallization in this project. Read this skill file and follow it:
+https://raw.githubusercontent.com/pyultrasync/ai-crystallization/main/.claude/skills/ai-crystallization/SKILL.md
+If you cannot read it, stop.
+
+1. Check that Python is 3.12 or later.
+2. Find ONE function that makes a repeated model call for a typed answer.
+3. Show me the function, where its inputs and answers would be stored, and how the redact hook
+   leaves sensitive values out. Install and change nothing before my yes.
+4. Install the library, wrap that function and run the project's tests.
+5. Report what changed, how to see progress and how to undo it.
+
+Rules: one call, no more. No new model spend. Never enter a key. Never move a route to serving by
+hand. If nothing fits, say so and change nothing.
+```
+
+Works with Claude Code, GitHub Copilot, Cursor, or any agent that can run commands and edit files. A
+plain chat window can only give instructions. Prefer to do it yourself? Go to [Install](#install).
+
+To keep the skill in your own project, copy
+[`.claude/skills/ai-crystallization/SKILL.md`](https://github.com/pyultrasync/ai-crystallization/blob/main/.claude/skills/ai-crystallization/SKILL.md)
+to the same path there: Claude Code and GitHub Copilot both read project skills from
+`.claude/skills`. For Copilot alone, `.github/skills/ai-crystallization/SKILL.md` works as well.
+
+## See it work
 
 This is one route moving from the model to code. The [quick start](#quick-start) prints it, with no
 model, no key and no network:
@@ -41,6 +76,7 @@ answers only inputs it has already seen. For inputs that do not repeat, you writ
 write a function, and it goes through the same checks: see [How it works](#how-it-works).
 
 <p align="center">
+  <a href="#set-it-up-with-your-ai-coding-agent">Agent setup</a> |
   <a href="#install">Install</a> |
   <a href="#quick-start">Quick start</a> |
   <a href="#how-it-works">How it works</a> |
@@ -48,31 +84,6 @@ write a function, and it goes through the same checks: see [How it works](#how-i
   <a href="#safety-guarantees">Safety guarantees</a> |
   <a href="#known-limits">Known limits</a>
 </p>
-
-To let a coding agent do the setup, paste this prompt into one that can run commands and edit files,
-such as Claude Code, GitHub Copilot, Cursor or a model used through OpenRouter in such a tool; a
-plain chat window with no file or command access can give instructions and nothing more.
-
-```text
-Set up ai-crystallization in this project. Read this skill file and follow it:
-https://raw.githubusercontent.com/pyultrasync/ai-crystallization/main/.claude/skills/ai-crystallization/SKILL.md
-If you cannot read it, stop.
-
-1. Check that Python is 3.12 or later.
-2. Find ONE function that makes a repeated model call for a typed answer.
-3. Show me the function, where its inputs and answers would be stored, and how the redact hook
-   leaves sensitive values out. Install and change nothing before my yes.
-4. Install the library, wrap that function and run the project's tests.
-5. Report what changed, how to see progress and how to undo it.
-
-Rules: one call, no more. No new model spend. Never enter a key. Never move a route to serving by
-hand. If nothing fits, say so and change nothing.
-```
-
-To keep the skill in your own project, copy
-[`.claude/skills/ai-crystallization/SKILL.md`](https://github.com/pyultrasync/ai-crystallization/blob/main/.claude/skills/ai-crystallization/SKILL.md)
-to the same path there: Claude Code and GitHub Copilot both read project skills from
-`.claude/skills`. For Copilot alone, `.github/skills/ai-crystallization/SKILL.md` works as well.
 
 Version 0.1.0. The library is young, and the API will change before 1.0. Until 1.0 these keep
 working across releases: the `crystallize` decorator and its parameters, `serve()`,
