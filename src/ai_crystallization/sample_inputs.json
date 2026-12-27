@@ -1,0 +1,17 @@
+{
+  "task": "Name the team that should answer the ticket. Answer exactly billing if the ticket contains the word invoice, refund or payment. Otherwise answer exactly support.",
+  "inputs": [
+    "The invoice for March shows the wrong amount",
+    "The app does not start after the update",
+    "I would like a refund for my last order",
+    "How do I change my password?",
+    "My payment was rejected twice",
+    "The search page stays empty",
+    "Please send the invoice to my new address",
+    "I cannot upload a photo",
+    "When will the refund reach my bank account?",
+    "The export button does nothing",
+    "Which payment methods do you accept?",
+    "The text on the start page is too small"
+  ]
+}

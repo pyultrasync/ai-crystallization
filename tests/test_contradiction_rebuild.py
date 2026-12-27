@@ -1,0 +1,364 @@
+"""A lookup that a live answer contradicted is rebuilt without the contradicted input (hermetic)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from pydantic import BaseModel
+
+from ai_crystallization import (
+    CorpusRecorder,
+    CrystalRegistry,
+    Route,
+    build_candidate,
+    crystallize,
+    read_ledger,
+    serve,
+    wait_for_comparisons,
+)
+from ai_crystallization.corpus import read_corpus
+from ai_crystallization.state import RouteState, StateStore, StoredCandidate
+
+pytestmark = pytest.mark.unit
+
+
+class GreetIn(BaseModel):
+    name: str
+
+
+class GreetOut(BaseModel):
+    greeting: str
+
+
+ROUTE = Route("greet", GreetIn, GreetOut, "Return a greeting.")
+
+
+class App:
+    """One process that serves 'greet'. Another App on the same root is a restart."""
+
+    def __init__(self, root: Path, **settings) -> None:
+        self.root = root
+        self.state_path = root / "state.db"
+        self.draw = 0.99  # above the canary rate: no canary
+        self.settings = {"canary_rng": lambda: self.draw, "min_window": 3, "min_rows": 4} | settings
+        self.crystals = CrystalRegistry()
+        self.corpus = CorpusRecorder(self.state_path)
+        self.replies: dict[str, str] = {}
+        self.model_calls = 0
+
+    def _reply(self, name: str) -> str:
+        self.model_calls += 1
+        return self.replies.get(name, "hello")
+
+    def _model(self, *, system: str, prompt: str) -> str:
+        name = json.loads(prompt.rsplit("Input: ", 1)[1])["name"]
+        return json.dumps({"greeting": self._reply(name)})
+
+    def call(self, name: str) -> str:
+        return serve(
+            ROUTE,
+            GreetIn(name=name),
+            state_path=self.state_path,
+            crystals=self.crystals,
+            model=self._model,
+            **self.settings,
+        ).greeting
+
+    def calls(self, *names: str) -> int:
+        """Call once per name, and return how many model calls that took."""
+        before = self.model_calls
+        for name in names:
+            self.call(name)
+        return self.model_calls - before
+
+    def canary(self, name: str) -> None:
+        """One sampled call: the crystal answers, and the model is asked as well."""
+        self.draw = 0.0
+        try:
+            assert self.call(name) == "hello"
+            wait_for_comparisons()
+        finally:
+            self.draw = 0.99
+
+    def build(self) -> None:
+        build_candidate(ROUTE, state_path=self.state_path, crystals=self.crystals)
+
+    def state(self) -> RouteState:
+        store = StateStore(self.state_path)
+        store.load()
+        return store.get_route("greet")
+
+    def stage(self) -> str:
+        return self.state().stage
+
+    def stored(self) -> list[StoredCandidate]:
+        return StateStore(self.state_path).read_candidates("greet")
+
+    def answers(self) -> list[list[str]]:
+        """The names each stored lookup answers, oldest version first."""
+        return [[json.loads(given)["name"] for given, _ in row.table] for row in self.stored()]
+
+    def recorded(self, name: str) -> list[str]:
+        return [
+            next(iter(json.loads(row.output_json).values()))
+            for row in read_corpus("greet", self.state_path)
+            if json.loads(row.input_json)["name"] == name
+        ]
+
+    def outcomes(self, version: int) -> list[str]:
+        """The shadow-ledger outcomes of the identity stored as `version`."""
+        identity = self.stored()[version - 1].identity
+        rows = read_ledger(self.root / "state.db")
+        return [row.outcome for row in rows if row.candidate == identity]
+
+
+class DecoratedApp(App):
+    """The same route through @crystallize."""
+
+    def __init__(self, root: Path, **settings) -> None:
+        super().__init__(root, **settings)
+
+        @crystallize(crystals=self.crystals, root=root, name="greet", **self.settings)
+        def greet(name: str) -> str:
+            return self._reply(name)
+
+        self.call = greet
+
+
+both_apps = pytest.mark.parametrize("app_type", [App, DecoratedApp])
+ALL = ["Amir", "Bea", "Cleo"]
+
+
+def _shadowing(app: App) -> App:
+    """Version 1 is built from four recorded calls."""
+    assert app.calls("Amir", "Bea", "Cleo", "Bea") == 4
+    assert (app.stage(), app.answers()) == ("shadowing", [ALL])
+    return app
+
+
+def _serving(app: App) -> App:
+    assert _shadowing(app).calls(*ALL) == 3
+    assert app.stage() == "serving"
+    return app
+
+
+def _contradicted(app: App) -> App:
+    """The canary contradicts Amir, which demotes version 1."""
+    _serving(app).replies["Amir"] = "changed"
+    app.canary("Amir")
+    assert app.stage() == "shadowing"
+    return app
+
+
+def _rebuild_serves(app: App) -> None:
+    """From the call that builds version 2 until it serves."""
+    app.calls("Bea")
+    assert app.answers() == [ALL, ["Bea", "Cleo"]]
+    assert app.outcomes(2) == []
+    assert app.call("Amir") == "changed"
+    app.calls("Bea", "Cleo")
+    assert app.outcomes(2) == ["miss", "match", "match"]
+    assert app.stage() == "shadowing"
+    app.calls("Bea")
+    assert app.stage() == "serving"
+    assert app.state().promoted_candidate == app.stored()[1].identity
+    assert app.calls("Bea", "Cleo") == 0
+    assert app.calls("Amir") == 1
+    assert app.call("Amir") == "changed"
+
+
+@both_apps
+def test_recovers_after_a_canary_contradiction(tmp_path, app_type):
+    app = _contradicted(app_type(tmp_path))
+    assert app.recorded("Amir") == ["hello", "changed"]
+    _rebuild_serves(app)
+
+
+@both_apps
+def test_recovers_after_a_contradiction_in_shadow(tmp_path, app_type):
+    app = _shadowing(app_type(tmp_path))
+    app.calls("Bea")
+    assert app.recorded("Bea") == ["hello"] * 2  # a shadow call the lookup covers is not recorded
+    app.replies["Amir"] = "changed"
+    assert app.call("Amir") == "changed"
+    assert app.recorded("Amir") == ["hello", "changed"]
+    assert app.outcomes(1) == ["match", "diff"]
+    _rebuild_serves(app)
+
+
+def test_blocked_lookup_never_serves_again(tmp_path):
+    app = _contradicted(App(tmp_path))
+    app.calls("Bea")
+    blocked, rows = app.stored()[0].identity, app.outcomes(1)
+    for process in (app, App(tmp_path)):  # the second has the default reply: it agrees again
+        for name in ["Amir", "Bea", "Amir", "Cleo"] * 2:
+            process.calls(name)
+            assert process.state().promoted_candidate != blocked
+    assert app.outcomes(1) == rows
+    assert app.stage() == "serving"
+    assert App(tmp_path).calls("Amir") == 1
+
+
+def test_recovery_adds_no_model_call(tmp_path):
+    app = _contradicted(App(tmp_path))
+    assert app.model_calls == 4 + 3 + 1  # recorded, shadowed, canary
+    assert app.calls("Bea") == 1  # builds version 2
+    assert app.calls("Bea", "Cleo", "Bea") == 3  # its window
+    assert app.stage() == "serving"
+    assert app.calls("Bea", "Cleo", "Bea") == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "later"),
+    [
+        (["Amir"] * 4, ["Amir"] * 6),  # no input with one answer is left
+        (["Amir", "Amir", "Bea", "Bea"], ["Bea"]),  # three rows of the other input, not four
+    ],
+)
+def test_without_enough_evidence_the_model_keeps_answering(tmp_path, caplog, first, later):
+    app = App(tmp_path)
+    app.calls(*first)
+    app.replies["Amir"] = "changed"
+    assert app.call("Amir") == "changed"
+    assert app.calls(*later) == len(later)
+    assert (len(app.stored()), app.stage()) == (1, "shadowing")
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_rebuilds_once_and_again_after_a_second_contradiction(tmp_path):
+    app = _contradicted(App(tmp_path))
+    app.calls("Bea", "Amir", "Amir", "Bea", "Amir")
+    assert app.answers() == [ALL, ["Bea", "Cleo"]]
+
+    app.replies["Cleo"] = "changed"
+    app.calls("Cleo", "Bea", "Bea")
+    assert app.answers() == [ALL, ["Bea", "Cleo"], ["Bea"]]
+    app.calls("Bea", "Bea", "Bea")
+    assert app.stage() == "serving"
+    assert app.calls("Bea") == 0
+    assert app.calls("Amir", "Cleo") == 2
+
+
+def test_rebuild_equal_to_an_older_lookup_needs_a_fresh_window(tmp_path):
+    app = App(tmp_path)
+    app.calls("Bea", "Cleo", "Bea", "Cleo")
+    app.calls("Bea", "Cleo")
+    assert app.outcomes(1) == ["match"] * 2
+    app.corpus.append("greet", '{"name":"Amir"}', '{"greeting":"hello"}', True)
+    app.build()
+    app.replies["Amir"] = "changed"
+    app.calls("Amir")
+    assert app.answers() == [["Bea", "Cleo"], ALL, ["Bea", "Cleo"]]
+    assert app.stored()[0].identity == app.stored()[2].identity
+
+    app.calls("Bea", "Cleo")
+    assert app.stage() == "shadowing"
+    app.calls("Bea")
+    assert app.stage() == "serving"
+
+
+def test_contradicted_replacement_is_rebuilt_while_the_promoted_lookup_serves(tmp_path):
+    app = _serving(App(tmp_path))
+    promoted = app.state().promoted_candidate
+    assert app.calls("Dara", "Eve") == 2
+    app.build()
+    app.replies["Dara"] = "changed"
+    assert app.call("Dara") == "changed"
+    assert app.answers()[1:] == [[*ALL, "Dara", "Eve"], [*ALL, "Eve"]]
+    assert app.calls(*ALL) == 0
+    assert (app.stage(), app.state().promoted_candidate) == ("serving", promoted)
+
+    assert app.calls("Eve", "Eve", "Eve") == 3
+    assert app.state().promoted_candidate == app.stored()[2].identity
+    assert app.calls(*ALL, "Eve") == 0
+    assert app.calls("Dara") == 1
+
+
+def test_recovery_continues_after_a_restart(tmp_path):
+    _contradicted(App(tmp_path))
+    app = App(tmp_path)
+    app.calls("Bea")
+    assert app.answers() == [ALL, ["Bea", "Cleo"]]
+    app.calls("Bea")
+    app = App(tmp_path)
+    app.calls("Bea", "Cleo")
+    assert app.stage() == "serving"
+    assert app.calls("Bea", "Cleo") == 0
+    assert len(app.stored()) == 2
+
+
+def test_other_process_adopts_the_stored_rebuild(tmp_path):
+    app, other = _serving(App(tmp_path)), App(tmp_path)
+    assert other.calls("Amir") == 0
+    app.replies["Amir"] = "changed"
+    app.canary("Amir")
+    app.calls("Bea")
+    assert other.crystals.get("greet").version == 1
+
+    other.calls("Bea")
+    current = other.crystals.get("greet")
+    assert (current.version, current.identity) == (2, app.stored()[1].identity)
+    other.calls("Bea", "Cleo", "Bea")
+    assert other.stage() == "serving"
+    assert len(app.stored()) == 2
+
+
+def test_contradiction_and_demotion_are_stored_together(tmp_path, monkeypatch, caplog):
+    def failing(store, route, row):
+        raise OSError("disk full")
+
+    app = _serving(App(tmp_path))
+    before = app.state()
+    app.replies["Amir"] = "changed"
+    with monkeypatch.context() as patch:
+        patch.setattr(StateStore, "append_history", failing)
+        app.canary("Amir")
+    assert "canary comparison for 'greet' failed (OSError)" in caplog.text
+    assert app.recorded("Amir") == ["hello"]
+    assert app.state() == before
+
+
+def test_failed_recording_in_shadow_does_not_cost_the_answer(tmp_path, monkeypatch, caplog):
+    def failing(store, route, ts, input_json, output_json, validated):
+        raise OSError(f"disk full: {input_json} {output_json}")
+
+    app = _shadowing(App(tmp_path))
+    app.replies["Amir"] = "changed"
+    with monkeypatch.context() as patch:
+        patch.setattr(StateStore, "append_corpus", failing)
+        assert app.call("Amir") == "changed"
+    assert "was not recorded (OSError)" in caplog.text
+    assert "Amir" not in caplog.text and "changed" not in caplog.text
+    assert app.recorded("Amir") == ["hello"]
+
+    assert app.call("Amir") == "changed"
+    assert app.recorded("Amir") == ["hello", "changed"]
+
+
+def test_unloadable_rebuild_recovers_in_spite_of_the_recorded_contradiction(tmp_path):
+    _rebuild_serves(_contradicted(App(tmp_path)))
+    with closing(sqlite3.connect(tmp_path / "state.db")) as db, db:
+        db.execute("UPDATE candidates SET candidate = replace(candidate, 'hello', 'jello')")
+
+    app = App(tmp_path)
+    app.calls("Bea")
+    assert app.state().history[-1].to == "shadowing"
+    assert app.answers()[2:] == [["Bea", "Cleo"]]
+    app.calls("Bea", "Cleo", "Bea")
+    assert app.stage() == "serving"
+    assert app.calls("Bea", "Cleo") == 0
+
+
+def test_without_auto_advance_contradictions_are_only_recorded(tmp_path):
+    _shadowing(App(tmp_path))
+    app = App(tmp_path, auto_advance=False)
+    app.replies["Amir"] = "changed"
+    app.calls("Amir", "Bea", "Bea", "Bea")
+    assert app.recorded("Amir") == ["hello", "changed"]
+    assert app.recorded("Bea") == ["hello"] * 5
+    assert (len(app.stored()), app.stage()) == (1, "shadowing")

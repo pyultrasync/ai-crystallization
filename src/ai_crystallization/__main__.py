@@ -1,0 +1,61 @@
+"""`python -m ai_crystallization module:ROUTE --state FILE`
+or `python -m ai_crystallization module:function` for a function decorated with `@crystallize`.
+
+Asks the configured model once for a candidate (see `generate_candidate`). Spends model quota.
+"""
+
+from __future__ import annotations
+
+import argparse
+import pkgutil
+from collections.abc import Sequence
+from pathlib import Path
+
+from .agent import ModelCallable
+from .crystal import CrystalRegistry
+from .decorator import adoption_of
+from .generate import generate_candidate
+from .routes import Route
+
+
+def main(argv: Sequence[str] | None = None, *, model: ModelCallable | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m ai_crystallization",
+        description="Ask the model once for a pure function that answers a recorded route. "
+        "Spends model quota and sends recorded examples to the model.",
+    )
+    parser.add_argument(
+        "route",
+        metavar="module:NAME",
+        help="a Route object or a function decorated with @crystallize. The module is imported, "
+        "which runs its import-time code",
+    )
+    parser.add_argument("--state", type=Path, help="the state database of serve(); Route only")
+    args = parser.parse_args(argv)
+    try:
+        target = pkgutil.resolve_name(args.route)
+    except (ImportError, AttributeError, ValueError) as exc:
+        parser.error(f"cannot resolve {args.route}: {type(exc).__name__}: {exc}")
+    if isinstance(target, Route):
+        if args.state is None:
+            parser.error("a Route needs --state")
+        result = generate_candidate(
+            target,
+            state_path=args.state,
+            crystals=CrystalRegistry(),
+            model=model,
+        )
+    elif adoption_of(target) is None:
+        parser.error(f"{args.route} is not a Route or a function decorated with @crystallize")
+    elif args.state is not None:
+        parser.error("a decorated function brings its own state: leave out --state")
+    else:
+        result = generate_candidate(target, model=model)
+    print(f"{result.route_key}: {result.outcome}: {result.reason}")
+    if result.source_path is not None:
+        print(f"source: {result.source_path}")
+    return 0 if result.outcome == "registered" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

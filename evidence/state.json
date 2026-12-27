@@ -1,0 +1,33 @@
+{
+  "normalise_date": {
+    "stage": "shadowing",
+    "history": [
+      {
+        "ts": "1798160807.161866",
+        "from": "recorded",
+        "to": "shadowing",
+        "evidence": "offline check passed (25 answered, 0 declined, 0 unreplayable, 0 mismatches)"
+      },
+      {
+        "ts": "1798160871.647081",
+        "from": "shadowing",
+        "to": "serving",
+        "evidence": "shadow window: 20 matches, 0 diffs, 0 misses"
+      },
+      {
+        "ts": "1798160891.427775",
+        "from": "serving",
+        "to": "shadowing",
+        "evidence": "canary_diff"
+      }
+    ],
+    "promoted_candidate": null,
+    "spent_evidence": {
+      "ai_crystallization.pure_source.source_output@b66454ded9006551d07b9c80376a88878eb5eb17911a1857148df9cff50242df": {
+        "total": 20,
+        "matches": 20,
+        "misses": 0
+      }
+    }
+  }
+}

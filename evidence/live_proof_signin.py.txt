@@ -1,0 +1,60 @@
+"""The live proof of live_proof_1a107e2.py with a real model reached through the Claude command line tool.
+
+Same dataset, phases, checks, budget guard and report. The only difference is the provider: calls
+go through `claude -p` on the machine's existing sign-in, not the library's Anthropic API client,
+so no API key is needed. This run therefore does NOT exercise the library's own API client.
+"""
+import argparse
+import datetime as dt
+import json
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import live_proof_1a107e2 as lp
+from ai_crystallization import ModelReply, TokenUsage
+
+MODEL = "claude-sonnet-5-5"
+CAP = 2.0
+reported_usd = 0.0
+
+
+def cli_model(*, system: str, prompt: str) -> ModelReply:
+    global reported_usd
+    if reported_usd > CAP - 0.10:
+        raise lp.BudgetStop(f"reported cost {reported_usd:.4f} USD is close to the cap")
+    done = subprocess.run(
+        ["claude", "-p", "--model", MODEL, "--system-prompt", system, "--tools", "",
+         "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
+         "--output-format", "json"],
+        input=prompt, capture_output=True, text=True, timeout=180, cwd=tempfile.gettempdir())
+    if done.returncode != 0:
+        raise RuntimeError(f"claude exited {done.returncode}: {(done.stderr or done.stdout)[:200]}")
+    data = json.loads(done.stdout)
+    if data.get("is_error"):
+        raise RuntimeError(f"claude error: {str(data.get('result'))[:200]}")
+    reported_usd += data["total_cost_usd"]
+    u = data["usage"]
+    tokens_in = u["input_tokens"] + u["cache_creation_input_tokens"] + u["cache_read_input_tokens"]
+    return ModelReply(data["result"], TokenUsage(input_tokens=tokens_in,
+                                                 output_tokens=u["output_tokens"]))
+
+
+args = argparse.Namespace(fake=False, model=f"{MODEL} through the Claude command line tool",
+                          cap=CAP, attempts=2, seed=7)
+out = Path(__file__).parent / "runs" / f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}-live-signin"
+out.mkdir(parents=True)
+model = lp.BudgetedModel(cli_model, cap_usd=CAP, price_in=lp.DEFAULT_PRICE_IN,
+                         price_out=lp.DEFAULT_PRICE_OUT, max_calls=150, simulated=False)
+started, evidence, error = time.time(), {"phases": {}, "transitions": []}, None
+try:
+    lp.run(args, out, model, evidence)
+except (lp.BudgetStop, Exception) as exc:
+    error = f"{type(exc).__name__}: {str(exc)[:300]}"
+finally:
+    evidence["cli_reported_usd"] = round(reported_usd, 4)
+    lp.write_report(out, args, model, evidence, started, error)
+print(evidence["verdict"])
+print(f"model calls {model.calls}, reported {reported_usd:.4f} USD list price")
+print(out)

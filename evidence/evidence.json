@@ -1,0 +1,495 @@
+{
+  "phases": {
+    "record": {
+      "calls": 24,
+      "model_answers_equal_to_truth": 24,
+      "stage_after": "recorded"
+    },
+    "scout": {
+      "verdict": "unmeasured",
+      "reason": "no_repeated_inputs",
+      "rows": 24,
+      "determinism": null,
+      "fitness": 0.0,
+      "note": "no input repeats, so the scout cannot measure determinism and builds no lookup table; this is the case the model-written builder exists for"
+    },
+    "build": {
+      "attempts": [
+        {
+          "attempt": 1,
+          "outcome": "registered",
+          "reason": "version 1, offline check passed (24 answered, 0 declined, 0 unreplayable, 0 mismatches), 6 of the answered inputs not shown to the model",
+          "source_file": "state-generated/normalise_date/0001-registered.py"
+        }
+      ],
+      "candidate_source": "def answer(data):\n    text = data.get(\"text\")\n    if not isinstance(text, str):\n        return None\n    months = [\"january\", \"february\", \"march\", \"april\", \"may\", \"june\", \"july\",\n              \"august\", \"september\", \"october\", \"november\", \"december\"]\n    days = [\"monday\", \"tuesday\", \"wednesday\", \"thursday\", \"friday\", \"saturday\", \"sunday\"]\n    s = text.replace(\",\", \" \").replace(\".\", \" \")\n    parts = s.split()\n    parts = [p for p in parts if p.lower() not in days and p.lower() not in [d[:3] for d in days] or p.lower() in months]\n    month = None\n    day = None\n    year = None\n    for p in parts:\n        pl = p.lower()\n        if pl in months:\n            m = months.index(pl) + 1\n        elif len(pl) == 3 and pl in [x[:3] for x in months]:\n            m = [x[:3] for x in months].index(pl) + 1\n        elif pl == \"sept\":\n            m = 9\n        else:\n            m = None\n        if m is not None:\n            if month is not None:\n                return None\n            month = m\n            continue\n        q = pl\n        for suf in [\"st\", \"nd\", \"rd\", \"th\"]:\n            if q.endswith(suf) and q[:-2].isdigit():\n                q = q[:-2]\n                break\n        if not q.isdigit():\n            return None\n        if len(q) == 4:\n            if year is not None:\n                return None\n            year = int(q)\n        elif len(q) <= 2:\n            if day is not None:\n                return None\n            day = int(q)\n        else:\n            return None\n    if month is None or day is None or year is None:\n        return None\n    leap = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0\n    mdays = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]\n    if day < 1 or day > mdays[month - 1]:\n        return None\n    return {\"iso_date\": str(year).zfill(4) + \"-\" + str(month).zfill(2) + \"-\" + str(day).zfill(2)}\n",
+      "candidate_identity": "ai_crystallization.pure_source.source_output@b66454ded9006551d07b9c80376a88878eb5eb17911a1857148df9cff50242df",
+      "candidate_version": 1
+    },
+    "shadow": {
+      "calls": 21,
+      "matches": 20,
+      "diffs": 0,
+      "misses": 0,
+      "failures": 0,
+      "model_answers_equal_to_truth": 21,
+      "all_inputs_unseen_by_the_builder": true,
+      "blocking_rows": []
+    },
+    "promotion": {
+      "promoted": true,
+      "history": [
+        "recorded -> shadowing: offline check passed (25 answered, 0 declined, 0 unreplayable, 0 mismatches)",
+        "shadowing -> serving: shadow window: 20 matches, 0 diffs, 0 misses",
+        "serving -> shadowing: canary_diff"
+      ]
+    },
+    "serve": {
+      "calls": 12,
+      "answered_by_function": 12,
+      "function_answers_equal_to_truth": 12,
+      "model_calls_made_by_the_canary_or_fallback": 5,
+      "demoted_without_force": false
+    },
+    "demotion": {
+      "forced": true,
+      "serve_calls_until_the_canary_sampled": 10,
+      "model_calls_tampered": 1,
+      "evidence_row": {
+        "outcome": "canary_diff",
+        "diff_fields": [
+          "iso_date"
+        ]
+      },
+      "demoted": true,
+      "calls_after_demotion": [
+        {
+          "source": "model",
+          "stage": "shadowing"
+        },
+        {
+          "source": "model",
+          "stage": "shadowing"
+        },
+        {
+          "source": "model",
+          "stage": "shadowing"
+        }
+      ]
+    }
+  },
+  "transitions": [
+    "serve call 25: stage recorded -> shadowing (model calls so far 26, spent 0.1047 USD)",
+    "serve call 45: stage shadowing -> serving (model calls so far 46, spent 0.1747 USD)",
+    "serve call 67: stage serving -> shadowing (model calls so far 52, spent 0.1957 USD)"
+  ],
+  "verdict": "PROVEN: a model-written function passed the offline check, earned promotion on unseen inputs, served, and was demoted by the canary",
+  "cli_reported_usd": 0.258,
+  "run": {
+    "mode": "LIVE",
+    "model": "claude-sonnet-5-5 through the Claude command line tool",
+    "library_commit": "1a107e2131d0d76b3aa3091f59226c8f51c8c682",
+    "seed": 7,
+    "started_utc": "2026-12-25T01:05:20.943957+00:00",
+    "seconds": 180.0,
+    "error": null
+  },
+  "cost": {
+    "model_calls": 55,
+    "input_tokens": 60405,
+    "output_tokens": 1665,
+    "price_usd_per_million_input": 3.0,
+    "price_usd_per_million_output": 15.0,
+    "estimated_usd": 0.20619,
+    "cap_usd": 2.0,
+    "calls_where_the_provider_reported_no_usage": 0,
+    "stopped_by_budget": null,
+    "per_call": [
+      {
+        "call": 1,
+        "phase": "record",
+        "input_tokens": 1071,
+        "output_tokens": 18,
+        "spent_usd_after": 0.003483
+      },
+      {
+        "call": 2,
+        "phase": "record",
+        "input_tokens": 1083,
+        "output_tokens": 18,
+        "spent_usd_after": 0.007002
+      },
+      {
+        "call": 3,
+        "phase": "record",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.010503
+      },
+      {
+        "call": 4,
+        "phase": "record",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.013992
+      },
+      {
+        "call": 5,
+        "phase": "record",
+        "input_tokens": 1078,
+        "output_tokens": 18,
+        "spent_usd_after": 0.017496
+      },
+      {
+        "call": 6,
+        "phase": "record",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.020985
+      },
+      {
+        "call": 7,
+        "phase": "record",
+        "input_tokens": 1071,
+        "output_tokens": 18,
+        "spent_usd_after": 0.024468
+      },
+      {
+        "call": 8,
+        "phase": "record",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.027957
+      },
+      {
+        "call": 9,
+        "phase": "record",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.031446
+      },
+      {
+        "call": 10,
+        "phase": "record",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.034947
+      },
+      {
+        "call": 11,
+        "phase": "record",
+        "input_tokens": 1080,
+        "output_tokens": 18,
+        "spent_usd_after": 0.038457
+      },
+      {
+        "call": 12,
+        "phase": "record",
+        "input_tokens": 1079,
+        "output_tokens": 18,
+        "spent_usd_after": 0.041964
+      },
+      {
+        "call": 13,
+        "phase": "record",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.045453
+      },
+      {
+        "call": 14,
+        "phase": "record",
+        "input_tokens": 1070,
+        "output_tokens": 18,
+        "spent_usd_after": 0.048933
+      },
+      {
+        "call": 15,
+        "phase": "record",
+        "input_tokens": 1078,
+        "output_tokens": 18,
+        "spent_usd_after": 0.052437
+      },
+      {
+        "call": 16,
+        "phase": "record",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.055926
+      },
+      {
+        "call": 17,
+        "phase": "record",
+        "input_tokens": 1079,
+        "output_tokens": 18,
+        "spent_usd_after": 0.059433
+      },
+      {
+        "call": 18,
+        "phase": "record",
+        "input_tokens": 1080,
+        "output_tokens": 18,
+        "spent_usd_after": 0.062943
+      },
+      {
+        "call": 19,
+        "phase": "record",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.066432
+      },
+      {
+        "call": 20,
+        "phase": "record",
+        "input_tokens": 1076,
+        "output_tokens": 18,
+        "spent_usd_after": 0.06993
+      },
+      {
+        "call": 21,
+        "phase": "record",
+        "input_tokens": 1084,
+        "output_tokens": 18,
+        "spent_usd_after": 0.073452
+      },
+      {
+        "call": 22,
+        "phase": "record",
+        "input_tokens": 1083,
+        "output_tokens": 18,
+        "spent_usd_after": 0.076971
+      },
+      {
+        "call": 23,
+        "phase": "record",
+        "input_tokens": 1081,
+        "output_tokens": 18,
+        "spent_usd_after": 0.080484
+      },
+      {
+        "call": 24,
+        "phase": "record",
+        "input_tokens": 1074,
+        "output_tokens": 18,
+        "spent_usd_after": 0.083976
+      },
+      {
+        "call": 25,
+        "phase": "generate",
+        "input_tokens": 2284,
+        "output_tokens": 693,
+        "spent_usd_after": 0.101223
+      },
+      {
+        "call": 26,
+        "phase": "shadow",
+        "input_tokens": 1076,
+        "output_tokens": 18,
+        "spent_usd_after": 0.104721
+      },
+      {
+        "call": 27,
+        "phase": "shadow",
+        "input_tokens": 1079,
+        "output_tokens": 18,
+        "spent_usd_after": 0.108228
+      },
+      {
+        "call": 28,
+        "phase": "shadow",
+        "input_tokens": 1074,
+        "output_tokens": 18,
+        "spent_usd_after": 0.11172
+      },
+      {
+        "call": 29,
+        "phase": "shadow",
+        "input_tokens": 1075,
+        "output_tokens": 18,
+        "spent_usd_after": 0.115215
+      },
+      {
+        "call": 30,
+        "phase": "shadow",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.118716
+      },
+      {
+        "call": 31,
+        "phase": "shadow",
+        "input_tokens": 1081,
+        "output_tokens": 18,
+        "spent_usd_after": 0.122229
+      },
+      {
+        "call": 32,
+        "phase": "shadow",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.12573
+      },
+      {
+        "call": 33,
+        "phase": "shadow",
+        "input_tokens": 1071,
+        "output_tokens": 18,
+        "spent_usd_after": 0.129213
+      },
+      {
+        "call": 34,
+        "phase": "shadow",
+        "input_tokens": 1079,
+        "output_tokens": 18,
+        "spent_usd_after": 0.13272
+      },
+      {
+        "call": 35,
+        "phase": "shadow",
+        "input_tokens": 1082,
+        "output_tokens": 18,
+        "spent_usd_after": 0.136236
+      },
+      {
+        "call": 36,
+        "phase": "shadow",
+        "input_tokens": 1080,
+        "output_tokens": 18,
+        "spent_usd_after": 0.139746
+      },
+      {
+        "call": 37,
+        "phase": "shadow",
+        "input_tokens": 1073,
+        "output_tokens": 18,
+        "spent_usd_after": 0.143235
+      },
+      {
+        "call": 38,
+        "phase": "shadow",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.146736
+      },
+      {
+        "call": 39,
+        "phase": "shadow",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.150237
+      },
+      {
+        "call": 40,
+        "phase": "shadow",
+        "input_tokens": 1072,
+        "output_tokens": 18,
+        "spent_usd_after": 0.153723
+      },
+      {
+        "call": 41,
+        "phase": "shadow",
+        "input_tokens": 1076,
+        "output_tokens": 18,
+        "spent_usd_after": 0.157221
+      },
+      {
+        "call": 42,
+        "phase": "shadow",
+        "input_tokens": 1071,
+        "output_tokens": 18,
+        "spent_usd_after": 0.160704
+      },
+      {
+        "call": 43,
+        "phase": "shadow",
+        "input_tokens": 1080,
+        "output_tokens": 18,
+        "spent_usd_after": 0.164214
+      },
+      {
+        "call": 44,
+        "phase": "shadow",
+        "input_tokens": 1080,
+        "output_tokens": 18,
+        "spent_usd_after": 0.167724
+      },
+      {
+        "call": 45,
+        "phase": "shadow",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.171225
+      },
+      {
+        "call": 46,
+        "phase": "shadow",
+        "input_tokens": 1081,
+        "output_tokens": 18,
+        "spent_usd_after": 0.174738
+      },
+      {
+        "call": 47,
+        "phase": "serve",
+        "input_tokens": 1074,
+        "output_tokens": 18,
+        "spent_usd_after": 0.17823
+      },
+      {
+        "call": 48,
+        "phase": "serve",
+        "input_tokens": 1076,
+        "output_tokens": 18,
+        "spent_usd_after": 0.181728
+      },
+      {
+        "call": 49,
+        "phase": "serve",
+        "input_tokens": 1077,
+        "output_tokens": 18,
+        "spent_usd_after": 0.185229
+      },
+      {
+        "call": 50,
+        "phase": "serve",
+        "input_tokens": 1070,
+        "output_tokens": 18,
+        "spent_usd_after": 0.188709
+      },
+      {
+        "call": 51,
+        "phase": "serve",
+        "input_tokens": 1075,
+        "output_tokens": 18,
+        "spent_usd_after": 0.192204
+      },
+      {
+        "call": 52,
+        "phase": "forced-demotion",
+        "input_tokens": 1076,
+        "output_tokens": 18,
+        "spent_usd_after": 0.195702
+      },
+      {
+        "call": 53,
+        "phase": "after-demotion",
+        "input_tokens": 1078,
+        "output_tokens": 18,
+        "spent_usd_after": 0.199206
+      },
+      {
+        "call": 54,
+        "phase": "after-demotion",
+        "input_tokens": 1072,
+        "output_tokens": 18,
+        "spent_usd_after": 0.202692
+      },
+      {
+        "call": 55,
+        "phase": "after-demotion",
+        "input_tokens": 1076,
+        "output_tokens": 18,
+        "spent_usd_after": 0.20619
+      }
+    ]
+  }
+}

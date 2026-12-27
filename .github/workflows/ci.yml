@@ -1,0 +1,44 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+  suite:
+    name: suite (py${{ matrix.python-version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --frozen --python ${{ matrix.python-version }}
+      - run: uv run python -c "import sys; print(sys.version); assert sys.version.startswith('${{ matrix.python-version }}.')"
+      - run: uv run pytest -q
+  # Merges require a check named exactly `test`. A skipped required check counts as passing,
+  # so this job always runs and fails unless both jobs above succeeded.
+  test:
+    name: test
+    needs: [static, suite]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          STATIC: ${{ needs.static.result }}
+          SUITE: ${{ needs.suite.result }}
+        run: |
+          echo "static: $STATIC, suite: $SUITE"
+          [ "$STATIC" = success ] && [ "$SUITE" = success ]

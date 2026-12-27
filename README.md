@@ -1,0 +1,668 @@
+<p align="center">
+  <img src="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/logo.png" width="128" height="128" alt="ai-crystallization logo">
+</p>
+
+<h1 align="center">ai-crystallization</h1>
+
+<p align="center">
+  <strong>Turn a repeated LLM call into plain code, but only once it earns it.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/pyultrasync/ai-crystallization/blob/main/LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Licence: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python 3.12+">
+</p>
+
+Many applications ask a language model the same kind of question again and again. This Python
+library watches those calls and, when the answers prove regular, replaces the model with ordinary
+code for the inputs that code covers. Everything else still goes to the model.
+
+It is for developers who already have a Python function that calls a model for a typed answer:
+pick a category, normalise a date, pull three fields out of a form. You add one decorator. There is
+no agent framework, and the callers of your function do not change.
+
+This is one route moving from the model to code. The [quick start](#quick-start) prints it, with no
+model, no key and no network:
+
+```text
+recorded -> scouted
+scouted -> built
+built -> shadowing
+shadowing -> serving
+stage: serving
+answered by the function: 8, by the crystal: 8
+compared by the canary: 5, outcomes: ['canary_match']
+```
+
+The function answered the first 8 calls while a candidate was built and compared with it. The
+candidate, now called the *crystal*, answered the next 8, and the *canary* checked 5 of those
+against the function. Here the crystal is a lookup table of answers the library has seen, so it
+answers only inputs it has already seen. For inputs that do not repeat, you write the rule or have a model
+write a function, and it goes through the same checks: see [How it works](#how-it-works).
+
+<p align="center">
+  <a href="#install">Install</a> |
+  <a href="#quick-start">Quick start</a> |
+  <a href="#how-it-works">How it works</a> |
+  <a href="#measured-results">Measured results</a> |
+  <a href="#safety-guarantees">Safety guarantees</a> |
+  <a href="#known-limits">Known limits</a>
+</p>
+
+To let a coding agent do the setup, paste this prompt into one that can run commands and edit files,
+such as Claude Code, GitHub Copilot, Cursor or a model used through OpenRouter in such a tool; a
+plain chat window with no file or command access can give instructions and nothing more.
+
+```text
+Set up ai-crystallization in this project. Read this skill file and follow it:
+https://raw.githubusercontent.com/pyultrasync/ai-crystallization/main/.claude/skills/ai-crystallization/SKILL.md
+If you cannot read it, stop.
+
+1. Check that Python is 3.12 or later.
+2. Find ONE function that makes a repeated model call for a typed answer.
+3. Show me the function, where its inputs and answers would be stored, and how the redact hook
+   leaves sensitive values out. Install and change nothing before my yes.
+4. Install the library, wrap that function and run the project's tests.
+5. Report what changed, how to see progress and how to undo it.
+
+Rules: one call, no more. No new model spend. Never enter a key. Never move a route to serving by
+hand. If nothing fits, say so and change nothing.
+```
+
+To keep the skill in your own project, copy
+[`.claude/skills/ai-crystallization/SKILL.md`](https://github.com/pyultrasync/ai-crystallization/blob/main/.claude/skills/ai-crystallization/SKILL.md)
+to the same path there: Claude Code and GitHub Copilot both read project skills from
+`.claude/skills`. For Copilot alone, `.github/skills/ai-crystallization/SKILL.md` works as well.
+
+Version 0.1.0. The library is young, and the API will change before 1.0. Until 1.0 these keep
+working across releases: the `crystallize` decorator and its parameters, `serve()`,
+`CrystalRegistry`, `Route`, `Crystal` and `CrystalMiss`, the command names, and opening an existing
+`state.db` with the same or a later version (an earlier version may refuse a store that a later one
+wrote). Everything else, including the other exported names and the table layout inside `state.db`,
+may change in a minor release, and the changelog says when it does.
+
+## Install
+
+You need Python 3.12 or newer. With a virtual environment active, install the library from PyPI:
+
+```bash
+pip install ai-crystallization
+```
+
+This installs the library and `pydantic`, which is all the quick start needs.
+
+To install from the source on GitHub instead:
+
+```bash
+pip install "git+https://github.com/pyultrasync/ai-crystallization"
+```
+
+### Which model answers
+
+The quick start calls no model. With only a key, the built-in model is Anthropic's, and its id is
+`claude-sonnet-5`. That id is the library's own default, the constant `DEFAULT_MODEL`, so a later
+release may name a newer one: the second line below prints what your install uses. To choose the
+model yourself, set `ANTHROPIC_MODEL`, or pass `model` to `configured_model()`.
+
+```bash
+pip install "ai-crystallization[anthropic]"
+python -c "import ai_crystallization; print(ai_crystallization.DEFAULT_MODEL)"
+export ANTHROPIC_API_KEY=your-key
+export ANTHROPIC_MODEL=another-model-id
+```
+
+[Use a built-in model](#use-a-built-in-model) shows the call, and an OpenAI-compatible endpoint
+that needs no extra.
+
+## Quick start
+
+This example needs no model, no key and no network. `stand_in_model` takes the place of a real
+model: it works out its answer from the text it is given. Save the example as `quick_start.py` and
+run `python quick_start.py`.
+
+```python
+import random
+import tempfile
+from pathlib import Path
+
+from ai_crystallization import (
+    CrystalRegistry,
+    StageChange,
+    crystallization_report,
+    crystallize,
+    read_ledger,
+    wait_for_comparisons,
+)
+
+
+def stand_in_model(prompt: str) -> str:
+    """Takes the place of a real model: reads the prompt and picks a team."""
+    return "billing" if "invoice" in prompt.lower() else "support"
+
+
+def show(change: StageChange) -> None:
+    print(f"{change.from_stage} -> {change.to_stage}")
+
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+
+    @crystallize(
+        crystals=CrystalRegistry(),
+        root=root,
+        name="triage",
+        on_stage_change=show,
+        # Small values and fixed draws, for this demonstration only. Keep the defaults in real use.
+        min_rows=4,
+        min_window=4,
+        canary_rate=0.5,
+        canary_rng=random.Random(7).random,
+    )
+    def triage(ticket: str) -> str:
+        """Name the team that should answer the ticket."""
+        return stand_in_model(ticket)
+
+    for _ in range(8):
+        for ticket in ("My invoice is wrong", "The app does not start"):
+            triage(ticket)
+
+    wait_for_comparisons()  # the canary runs in the background
+    [route] = crystallization_report(state_path=root / "state.db")
+    checks = read_ledger(root / "state.db", "serving")
+
+print(f"stage: {route.stage.value}")
+print(f"answered by the function: {route.model_calls}, by the crystal: {route.crystal_calls}")
+print(f"compared by the canary: {len(checks)}, outcomes: {sorted({c.outcome for c in checks})}")
+```
+
+It prints:
+
+```text
+recorded -> scouted
+scouted -> built
+built -> shadowing
+shadowing -> serving
+stage: serving
+answered by the function: 8, by the crystal: 8
+compared by the canary: 5, outcomes: ['canary_match']
+```
+
+The example keeps its store in a temporary folder, which is deleted at the end. In your application
+give `root` a folder that stays: the store is the file `state.db` there, and a restarted application
+continues from it.
+
+## How it works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/how-it-works-dark.svg">
+    <img src="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/how-it-works-light.svg" width="940" alt="Five stages in a row: recorded, scouted, built, shadowing, serving. Your function answers the caller in the first four. In serving, plain code answers and a sample of its answers is compared with your function. One canary disagreement sends the route back to shadowing.">
+  </picture>
+</p>
+
+You decorate a function that calls a model. At first the function answers every call and the
+library records the answers. From the record it builds a *candidate*: plain code that gives the
+same answers. The candidate is compared with your function on real calls, and only after enough
+agreement does it answer by itself. A sample of its answers is still checked against your function,
+and one disagreement takes it out of service.
+
+A *route* is one decorated function, stored under its name. It goes through these stages:
+
+| Stage | Who answers | What happens |
+| --- | --- | --- |
+| `recorded` | your function | inputs and answers are recorded |
+| `scouted`, `built` | your function | the record is regular enough, and a candidate is built from it |
+| `shadowing` | your function | the candidate runs beside it and the answers are compared; inputs a built candidate does not cover are recorded |
+| `serving` | the candidate, now called the *crystal* | a sample of its answers, the *canary*, is compared with your function |
+| `retired` | your function | answers are no longer recorded or compared; no route gets here by itself |
+
+A candidate built from the record keeps learning. An input it does not cover goes to your function
+and is recorded. Once such an input repeats with the same answer, the library builds a new candidate
+that covers it too. The new one is compared like the first, and meanwhile a crystal that is already
+serving keeps answering. This needs no command and no extra model call.
+
+A candidate comes from one of three places:
+
+- The library builds a lookup table from the record when inputs repeat, as in the quick start. It
+  answers only inputs it has seen with one answer.
+- You write the rule yourself: see [Bring your own candidate](#bring-your-own-candidate).
+- A model writes a function when inputs rarely repeat. That is one command, which you start and
+  which spends model quota: see [Let a model write the candidate](#let-a-model-write-the-candidate).
+
+Whichever it is, it answers only after its own window of matching comparisons.
+
+## Measured results
+
+There is one live run against a real model, and offline replays of it. Nothing else has been
+measured.
+
+The live run measured `1a107e2` on 25 December 2026, a development commit from before the first
+release that is not in this repository. The task was to return the ISO date for a United States
+federal holiday written in one of three fixed formats ("Monday, January 20, 2025",
+"20 January 2025", "Jan 20, 2025"), from a set of 66 dates. The model was `claude-sonnet-5-5`,
+called through a command line client. That is not the library's default model.
+
+| Step | Measured |
+| --- | --- |
+| Record | 24 calls answered by the model and recorded. No input repeated, so a model was asked to write a function. |
+| Offline check | The function it wrote gave the recorded answer on 24 of 24 calls. It had not been shown 6 of those inputs. |
+| Shadow | On inputs it had never seen: 20 matches, 0 disagreements, 0 declined. The route was promoted. |
+| Serving | The function answered 12 of 12 calls, all equal to the true date. The canary compared 5 of them with the model. |
+| Forced demotion | The model's sampled answer was then made wrong on purpose. The canary sampled it on the 10th call after the injection, recorded the disagreement, and the route went back to the model, with no human step. |
+| Cost | 55 model calls and 180 seconds in all. The command line client counted 60,405 tokens in and 1,665 out, which includes its own overhead on every call: the same prompts alone are about 7,526 tokens in, as counted in the free mode. Token counts times the list price of 3 USD per million tokens in and 15 out give an estimated 0.21 USD; the client itself reported 0.258 USD, which is in `evidence.json`. |
+
+A harness script around the library made the run. The script started the function-writing step and
+injected the wrong answer; every stage change was made by the library. The store has moved into
+SQLite since that commit. An offline replay of the same run with a stand-in model, on version
+0.1.0, gives the same counts, sends the same prompts and accepts the function the real
+model wrote. The harness, the raw output and `evidence.json` of this run are in [`evidence/`](https://github.com/pyultrasync/ai-crystallization/tree/main/evidence).
+`evidence/README.md` gives the commands that replay it on your machine against the recorded model
+answers, with no key and no model call. The replay uses the same harness, ported to the storage
+layout of version 0.1.0, and gives the same counts. To make a run of the same shape on your own
+inputs, under a cap on calls, see [Run the whole loop once](#run-the-whole-loop-once).
+
+What this does not show:
+
+- It is one run on one easy task. Normalising a date is exactly what a function does well. Messier
+  jobs, such as classifying support tickets, are untested.
+- The run went through a command line model client, not the library's own provider client.
+- No saving in time or money has been measured on real traffic.
+- The canary rate was the default, 0.1. Replayed free with seeds 1 to 50, the canary sampled 0 to
+  5 of the 12 serving answers, with a median of 1, and caught the injected wrong answer under all
+  50 seeds, after 1 to 42 calls (median 7, and 10 for seed 7). The harness repeats the wrong answer
+  until the canary samples it, so being caught is certain and only the delay varies. The measured
+  run used seed 7, the harness default since two days before the run. Stand-in runs with that seed
+  had already shown 5 samples, because the draws depend only on the seed, so the 5 was known before
+  the live run and is not a result of it. It is the only one of the 50 that samples 5, so this run
+  shows more canary checks than normal traffic would. Expect about one check in ten. The replay's
+  limit: the run did not store the model's answer for a sampled call, so the replay uses the true
+  date there.
+
+The saving shrinks as small models get cheaper. The stronger reason to use the library is an answer
+that is deterministic, that you can read and test, and that comes with a record of when code took
+over and why.
+
+## The canary runs in the background
+
+A sampled call returns the crystal's answer at once, and your function then runs on a background
+thread. When the answers disagree, the route goes back to `shadowing` as that run ends, so the
+crystal may answer a few more calls first.
+
+- Call `wait_for_comparisons()` before your program stops, and before you read the result of a
+  comparison.
+- Your function must be able to run on another thread, beside other calls. It gets a copy of its
+  arguments, as they were at the call.
+- An `async def` function runs there on an event loop of its own. Open its client inside the
+  function, and do not share one that is bound to your application's loop.
+- A comparison that fails is logged, and the route stays as it is.
+
+## Bring your own candidate
+
+The candidate built from the record answers only inputs it has seen. If you know the rule, write it
+yourself. Raise `CrystalMiss` for an input the rule does not cover, and your function answers it.
+
+```python
+import tempfile
+from pathlib import Path
+
+from ai_crystallization import (
+    Crystal,
+    CrystalMiss,
+    CrystalRegistry,
+    crystallize,
+    read_calls,
+    wait_for_comparisons,
+)
+
+
+def size_rule(payload) -> str:
+    if payload.grams < 0:
+        raise CrystalMiss("a weight below zero")
+    return "small" if payload.grams < 500 else "large"
+
+
+crystals = CrystalRegistry()
+crystals.register(Crystal(route_key="parcel-size", impl=size_rule))
+
+with tempfile.TemporaryDirectory() as folder:
+    # min_window is small for this demonstration only.
+    @crystallize(crystals=crystals, root=Path(folder), name="parcel-size", min_window=2)
+    def parcel_size(grams: int) -> str:
+        if grams < 0:
+            return "unknown"
+        return "small" if grams < 500 else "large"  # your model call goes here
+
+    for grams in (100, 700, 300, 900, -1):
+        print(grams, parcel_size(grams))
+
+    wait_for_comparisons()  # before the folder is deleted
+    print([call.source for call in read_calls(Path(folder) / "state.db")])
+```
+
+The last line shows who answered each call: `model` means your function.
+
+## Use a built-in model
+
+`serve()` does the same for a route with explicit `pydantic` schemas. It asks a model with the
+route's instructions and checks the reply against the output schema; pass `live`, a function of your
+own, to answer without a built-in model. The default model is Anthropic's: install the extra with
+`pip install "ai-crystallization[anthropic]"` and set `ANTHROPIC_API_KEY`. An OpenAI-compatible chat
+endpoint needs no extra:
+
+```python
+# Needs a real model provider.
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from ai_crystallization import CrystalRegistry, Route, configured_model, serve
+
+
+class Ticket(BaseModel):
+    text: str
+
+
+class Team(BaseModel):
+    team: str
+
+
+answer = serve(
+    Route("triage", Ticket, Team, "Name the team that should answer the ticket."),
+    Ticket(text="My invoice is wrong"),
+    state_path=Path("state.db"),  # written in the current folder
+    crystals=CrystalRegistry(),
+    model=configured_model(
+        "openai-compatible", model="llama3.2", base_url="http://localhost:11434/v1"
+    ),
+)
+print(answer)
+```
+
+To choose by environment instead, set `AI_CRYSTALLIZATION_PROVIDER=openai-compatible` with
+`OPENAI_MODEL`, `OPENAI_BASE_URL` and, if the endpoint needs one, `OPENAI_API_KEY`. A choice in code
+wins. If you pass `base_url` in code, pass `api_key` too: the key from the environment is sent only
+to the endpoint from the environment. A timeout, a lost connection or an overloaded provider is
+tried 3 times in all; then the call raises `ModelCallFailed`.
+
+## Settings
+
+`@crystallize` and `serve()` take the same settings:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `min_rows` | 20 | recorded calls needed before a candidate is built; one input must also repeat |
+| `min_window` | 20 | matching comparisons needed before a candidate answers |
+| `canary_rate` | 0.1 | share of crystal answers also compared with your function; above 0, at most 1 |
+| `canary_rng` | `random.random` | the draw behind that share, for repeatable tests |
+| `auto_advance` | `True` | `False` stops every automatic stage change except the canary's step back |
+| `on_stage_change` | `None` | a function called with a `StageChange` after each stage change; see "Stage changes" |
+
+## Stage changes
+
+The function you pass as `on_stage_change` gets one `StageChange` for each change:
+
+| Field | Meaning |
+| --- | --- |
+| `route_key` | the route that changed |
+| `from_stage` | the stage it left |
+| `to_stage` | the stage it entered |
+| `evidence` | the recorded reason as free text, for people to read; may be empty |
+| `ts` | the recorded time as text; empty if a change made by hand gave none |
+| `cause` | why it changed, as a `StageCause`; use this in code |
+
+| Cause | Why the route changed its stage |
+| --- | --- |
+| `advancement` | the recorded evidence allowed the next stage |
+| `replacement` | a newer candidate took over from the one that was serving |
+| `canary_diff` | your function or model gave another answer than the crystal |
+| `redaction` | redaction changed an answer, so the route went back to your function or model |
+| `unloadable` | the candidate that was serving could not be loaded |
+| `manual` | someone moved the route by hand, with a command or a direct call |
+| `unrecorded` | the change was stored by a version that recorded no cause |
+
+In code, a member of `StageCause` is the value in capitals, such as `StageCause.CANARY_DIFF`. A
+replacement reports two changes, `serving` to `shadowing` and back, both with cause `replacement`; a
+crystal answers all along. To be alerted only when the canary found a different answer:
+
+```python
+from ai_crystallization import StageCause, StageChange
+
+
+def alert(text: str) -> None:
+    print(text)  # your pager or chat message goes here
+
+
+def watch(change: StageChange) -> None:
+    if change.cause is StageCause.CANARY_DIFF:
+        alert(change.route_key)
+```
+
+Pass it as `on_stage_change=watch`. For a canary demotion it runs on the canary's background thread.
+Each change is also logged by the logger `ai_crystallization.announcements`, whose record has the
+attribute `cause`: at WARNING when the cause is `canary_diff`, at INFO otherwise.
+
+## Keep sensitive values out of the store
+
+Pass a function as `redact` to `@crystallize`, or as the last field of `Route` for `serve()`. It gets
+a copy of each input and of each answer and returns the redacted object, which must still fit the
+schema:
+
+```python
+import tempfile
+from pathlib import Path
+
+from ai_crystallization import CrystalRegistry, crystallize, read_corpus
+
+
+def hide_email(value):
+    if hasattr(value, "email"):  # the input; the answer has the one attribute `result`
+        value.email = "hidden"
+    return value
+
+
+with tempfile.TemporaryDirectory() as folder:
+
+    @crystallize(crystals=CrystalRegistry(), root=Path(folder), name="triage", redact=hide_email)
+    def triage(email: str, ticket: str) -> str:
+        return "billing" if "invoice" in ticket else "support"  # your model call goes here
+
+    triage("amy@example.com", "My invoice is wrong")
+    for row in read_corpus("triage:redacted", Path(folder) / "state.db"):
+        print(row.input_json)  # {"email":"hidden","ticket":"My invoice is wrong"}
+```
+
+- Stored rows, log lines, the candidate and the model that writes one see only the redacted values.
+  Your function or model still gets the original input, and the caller the original answer.
+  An answer that repeats a sensitive value is stored with it unless your function redacts that too.
+- If redaction changes an answer, the route stays with your function or model for good. One redacted
+  row marks this, and no further inputs or answers are recorded.
+- If the redaction function raises, or its result does not fit the schema, the caller gets the
+  answer of your function or model, and that input and answer are not stored.
+- The route is stored under its name plus `:redacted` and starts over there, also if it was retired.
+  Commands and reports use that name. With `serve()`, register your own candidate with
+  `route_key=route.key`; with `@crystallize`, under the plain name. Old rows stay in the store but
+  are not used.
+- Rows made by an earlier version of your redaction function are still used. Choose a new name after
+  making it stricter.
+
+## Read the report
+
+`crystallization_report()` returns one row per route with its stage, who answered and the share of
+matches. A stored row that cannot be read is logged, skipped and counted in `unreadable_rows`.
+`render_report()` turns the rows into a text table. To add an estimate of the tokens saved,
+call `report_usage()` with the token counts inside your function, after each model call.
+
+`route_status()` returns the stage of each route and every stage change that led to it.
+
+The installed command prints the same from a terminal. These three only read the store, and call no
+model:
+
+```bash
+ai-crystallization status
+ai-crystallization scout triage
+ai-crystallization report --state path/to/root
+```
+
+`status` prints what `route_status()` returns, `scout` says whether the recorded calls are regular
+enough to build a candidate, and `report` prints the table of `render_report()`. Each takes one route
+name, or none for every route. `--state` is the store file or the `root` folder that holds it;
+without it the command reads `state.db` in the current folder.
+
+## Move a route by hand
+
+A route advances by itself; each of these commands makes one move by hand:
+
+```bash
+ai-crystallization build myapp.labels:label --state path/to/root
+ai-crystallization promote triage
+ai-crystallization demote triage
+ai-crystallization retire triage
+```
+
+- `build` makes a candidate from the recorded calls and moves a `scouted` route to `built`. It needs
+  the input and output schemas, so it takes your decorated function or `Route` as `module:NAME` and
+  imports that module.
+- `promote` moves a route from `shadowing` to `serving`. It needs a clean window of 20 matches.
+- `demote` moves a route from `serving` back to `shadowing`.
+- `retire` moves a route from `serving` to `retired`, which is final.
+
+No model is called. A refused move prints the reason, exits with 1 and changes nothing; it cannot be
+forced.
+
+A running application reads the stage on every call, so it follows a move at once. It loads a new
+candidate only when it holds none for the route; otherwise restart it after `build`.
+
+## Let a model write the candidate
+
+When inputs rarely repeat, `generate_candidate()` asks the configured model once for a function that
+covers the rule behind the recorded calls. Pass it your decorated function, or name the function on
+the command line:
+
+```bash
+python -m ai_crystallization myapp.labels:label
+```
+
+This spends model quota and sends recorded inputs and answers to that model. The function is kept
+only if it reproduces the recorded calls, and it then goes through `shadowing` like any other
+candidate. It may use only a short list of Python features, but this is not a sandbox: read the
+stored source before you restart your application.
+
+## Run the whole loop once
+
+This command takes example inputs through every stage with a real model, and writes a report of what
+happened:
+
+```bash
+ai-crystallization loop inputs.json --report loop-report.md --max-calls 60 --spend
+```
+
+It spends your money and sends the inputs to the configured model. Without `--spend` nothing is
+called. It never makes more than `--max-calls` calls (60 by default), retries included, and it needs
+at least 41 to finish. Without an inputs file it uses a small sample. An inputs file looks like this:
+
+```text
+{"task": "Answer exactly billing or support.", "inputs": ["My invoice is wrong", "It crashes"]}
+```
+
+The run uses the default settings. At the end it forces one demotion, with an answer that is wrong on
+purpose. The report is also written when the run stops early or nothing is promoted. The store is a
+temporary folder, so your own routes are not read or changed. In code, call `run_loop()`.
+
+## Safety guarantees
+
+Each guarantee names the test that holds it.
+
+- While a route is `shadowing`, the caller gets your function's answer, also when the candidate
+  raises or returns the wrong type.
+  `tests/test_decorator.py::test_bad_candidate_in_shadow_never_reaches_the_caller`
+- While a route is `serving`, your function answers when the crystal declines the input, raises or
+  returns the wrong type.
+  `tests/test_decorator.py::test_serving_falls_back_to_the_function`
+- One disagreement or failure in its comparisons keeps a candidate from being promoted.
+  `tests/test_promotion_evidence.py::test_one_blocking_row_is_not_hidden_by_misses`
+- A candidate with fewer matches than `min_window` is not promoted, and inputs it declined do not
+  count as matches.
+  `tests/test_promotion_evidence.py::test_too_few_matches_refuse_whatever_the_misses`
+- When the canary finds a disagreement, the route goes back to `shadowing` and the old comparisons
+  cannot promote that candidate again.
+  `tests/test_serving_canary.py::test_diff_persists_the_demotion_and_blocks_promoting_again`
+- When the store cannot be read, your function answers and the fault is logged. A record that cannot
+  be written is logged and lost, and the caller still gets the answer. That includes a return to
+  `shadowing` after a canary disagreement; the crystal then keeps answering until the next one.
+  `tests/test_storage_faults.py::test_unreadable_store_leaves_the_call_to_the_model`
+- A replacement candidate answers only after its own promotion.
+  `tests/test_candidate_identity.py::test_replacement_answers_only_after_its_own_promotion`
+- With a redaction function, the original value of a redacted input field reaches no stored row, log
+  line or builder prompt.
+  `tests/test_redaction.py::test_input_redacted_route_is_served_and_the_original_is_nowhere`
+- Decorating and calling your function never ask a model to write a candidate.
+  `tests/test_generate_decorated.py::test_only_the_developer_starts_the_builder`
+
+The canary checks a sample. A wrong crystal answer outside the sample is not noticed, and one inside
+it has already been returned to the caller.
+
+## Known limits
+
+- A hand-written candidate is not checked again when a helper function it calls or a value it reads
+  from its module changes. Such a change does not make it a new candidate, so it keeps serving.
+- A promotion belongs to one exact candidate, and a candidate is told apart by its compiled code,
+  so a different Python version, or a library version that changes the function running a built
+  candidate, makes it a new candidate: your function answers again until that one has its own
+  window of matches. A model-written candidate is tied to the route's input and output schemas in
+  the same way, and a lookup table is set aside when its recorded answers no longer fit the output
+  schema.
+- The store carries a format version number. A store written by a newer version in a format this
+  version would misread is refused rather than changed: your function answers and an error is
+  logged. The number is raised only for a change an older version would misread or damage,
+  because raising it locks older versions out.
+- Settings passed in code are not stored, so pass the same ones on every start. The command line
+  does not know them: `scout` judges with the default `min_rows` and `promote` with the default
+  `min_window`.
+- An `async def` function can be decorated and is awaited as before, but the store is read and written
+  synchronously, so each call briefly blocks the event loop. Generator functions, blocking or async,
+  are not supported: `@crystallize` raises `TypeError` for them.
+- Inputs and answers are stored as plain text in `state.db`, redacted only if you supply a redaction
+  function. Rows stored before that stay in the store.
+- The store is for processes on one machine. Do not put it on a network filesystem.
+- A candidate built automatically starts with the 200 inputs recorded last. Older inputs are learned
+  when they come back. The first start on a store of an earlier version reads its records once.
+- Record files of earlier versions, from before `state.db` held everything, are not read.
+- An input recorded with two different answers is left out of the lookup table for good, so one
+  inconsistent answer from your function keeps that input with your function. After a canary
+  disagreement the route goes back to `shadowing`, a new table is built without that input, and the
+  route returns to `serving` by itself after `min_window` matches. In an offline test with two inputs
+  called equally often and `min_window=4`, 206 of the next 400 calls went back to the function: 200
+  for the dropped input, which was half the traffic, and 6 while the new table earned its window.
+  With the default `min_window` of 20 the same test gives 230: 200 and 30. The share that returns is
+  the dropped input's share of your calls; other inputs are covered as before. Such a route also
+  cannot get a model-written candidate any more, because generation refuses a record with
+  conflicting answers. The rebuild is pinned by `tests/test_contradiction_rebuild.py` and the
+  refusal by `tests/test_generate.py::test_unusable_corpus_does_not_call_the_model`; the two counts
+  come from a probe, not from a test.
+
+## Work on the project
+
+```bash
+uv sync
+uv run pytest -q
+```
+
+The tests use no network and no key. They also run the Python examples in this file.
+
+## Report a problem or send a fix
+
+Open an issue: a report that says "this broke on my route" is the most useful thing you can send.
+Pull requests are read, but none is merged in this repository. A fix that is taken ships in the next
+release, with credit to its author. [CONTRIBUTING.md](https://github.com/pyultrasync/ai-crystallization/blob/main/CONTRIBUTING.md) explains how, and
+[SECURITY.md](https://github.com/pyultrasync/ai-crystallization/blob/main/SECURITY.md) says how to report a vulnerability in private.
+
+## Licence
+
+Apache-2.0, see [LICENSE](https://github.com/pyultrasync/ai-crystallization/blob/main/LICENSE).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/family-badge-dark.png">
+    <img src="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/family-badge.png" width="234" height="28" alt="from the pyultrasync family">
+  </picture>
+</p>

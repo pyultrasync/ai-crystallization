@@ -1,0 +1,21 @@
+name: Idea or request
+description: Something the library should do, or a route it does not fit.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: route
+    attributes:
+      label: What is your model call doing?
+      description: The job in one or two sentences, how often it runs, and how regular the answers are.
+    validations:
+      required: true
+  - type: textarea
+    id: want
+    attributes:
+      label: What would you like the library to do?
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead?

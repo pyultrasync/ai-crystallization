@@ -1,0 +1,25 @@
+{"ts":"2026-12-24T20:05:23.976320","route_key":"normalise_date","input_json":"{\"text\":\"25 December 2021\"}","output_json":"{\"iso_date\":\"2021-12-25\"}","validated":true}
+{"ts":"2026-12-24T20:05:27.186908","route_key":"normalise_date","input_json":"{\"text\":\"Jan 19, 2026\"}","output_json":"{\"iso_date\":\"2026-01-19\"}","validated":true}
+{"ts":"2026-12-24T20:05:30.404590","route_key":"normalise_date","input_json":"{\"text\":\"Monday, January 17, 2022\"}","output_json":"{\"iso_date\":\"2022-01-17\"}","validated":true}
+{"ts":"2026-12-24T20:05:33.454459","route_key":"normalise_date","input_json":"{\"text\":\"Nov 27, 2025\"}","output_json":"{\"iso_date\":\"2025-11-27\"}","validated":true}
+{"ts":"2026-12-24T20:05:36.743281","route_key":"normalise_date","input_json":"{\"text\":\"Monday, January 01, 2024\"}","output_json":"{\"iso_date\":\"2024-01-01\"}","validated":true}
+{"ts":"2026-12-24T20:05:39.808484","route_key":"normalise_date","input_json":"{\"text\":\"4 September 2023\"}","output_json":"{\"iso_date\":\"2023-09-04\"}","validated":true}
+{"ts":"2026-12-24T20:05:43.023166","route_key":"normalise_date","input_json":"{\"text\":\"1 January 2023\"}","output_json":"{\"iso_date\":\"2023-01-01\"}","validated":true}
+{"ts":"2026-12-24T20:05:46.049134","route_key":"normalise_date","input_json":"{\"text\":\"14 October 2024\"}","output_json":"{\"iso_date\":\"2024-10-14\"}","validated":true}
+{"ts":"2026-12-24T20:05:49.295785","route_key":"normalise_date","input_json":"{\"text\":\"17 February 2025\"}","output_json":"{\"iso_date\":\"2025-02-17\"}","validated":true}
+{"ts":"2026-12-24T20:05:52.639406","route_key":"normalise_date","input_json":"{\"text\":\"Oct 9, 2023\"}","output_json":"{\"iso_date\":\"2023-10-09\"}","validated":true}
+{"ts":"2026-12-24T20:05:55.845788","route_key":"normalise_date","input_json":"{\"text\":\"Friday, January 01, 2021\"}","output_json":"{\"iso_date\":\"2021-01-01\"}","validated":true}
+{"ts":"2026-12-24T20:05:58.957002","route_key":"normalise_date","input_json":"{\"text\":\"Monday, February 20, 2023\"}","output_json":"{\"iso_date\":\"2023-02-20\"}","validated":true}
+{"ts":"2026-12-24T20:06:02.280486","route_key":"normalise_date","input_json":"{\"text\":\"18 January 2021\"}","output_json":"{\"iso_date\":\"2021-01-18\"}","validated":true}
+{"ts":"2026-12-24T20:06:05.543677","route_key":"normalise_date","input_json":"{\"text\":\"4 July 2022\"}","output_json":"{\"iso_date\":\"2022-07-04\"}","validated":true}
+{"ts":"2026-12-24T20:06:08.629816","route_key":"normalise_date","input_json":"{\"text\":\"23 November 2023\"}","output_json":"{\"iso_date\":\"2023-11-23\"}","validated":true}
+{"ts":"2026-12-24T20:06:11.448941","route_key":"normalise_date","input_json":"{\"text\":\"Nov 24, 2022\"}","output_json":"{\"iso_date\":\"2022-11-24\"}","validated":true}
+{"ts":"2026-12-24T20:06:14.850028","route_key":"normalise_date","input_json":"{\"text\":\"Jan 1, 2022\"}","output_json":"{\"iso_date\":\"2022-01-01\"}","validated":true}
+{"ts":"2026-12-24T20:06:18.163250","route_key":"normalise_date","input_json":"{\"text\":\"Monday, February 16, 2026\"}","output_json":"{\"iso_date\":\"2026-02-16\"}","validated":true}
+{"ts":"2026-12-24T20:06:21.440793","route_key":"normalise_date","input_json":"{\"text\":\"26 November 2026\"}","output_json":"{\"iso_date\":\"2026-11-26\"}","validated":true}
+{"ts":"2026-12-24T20:06:24.592390","route_key":"normalise_date","input_json":"{\"text\":\"Jan 1, 2025\"}","output_json":"{\"iso_date\":\"2025-01-01\"}","validated":true}
+{"ts":"2026-12-24T20:06:27.580544","route_key":"normalise_date","input_json":"{\"text\":\"Thursday, June 19, 2025\"}","output_json":"{\"iso_date\":\"2025-06-19\"}","validated":true}
+{"ts":"2026-12-24T20:06:30.656508","route_key":"normalise_date","input_json":"{\"text\":\"Monday, January 20, 2025\"}","output_json":"{\"iso_date\":\"2025-01-20\"}","validated":true}
+{"ts":"2026-12-24T20:06:33.692848","route_key":"normalise_date","input_json":"{\"text\":\"Sunday, December 25, 2022\"}","output_json":"{\"iso_date\":\"2022-12-25\"}","validated":true}
+{"ts":"2026-12-24T20:06:36.871358","route_key":"normalise_date","input_json":"{\"text\":\"25 December 2024\"}","output_json":"{\"iso_date\":\"2024-12-25\"}","validated":true}
+{"ts":"2026-12-24T20:06:47.158698","route_key":"normalise_date","input_json":"{\"text\":\"Saturday, November 11, 2023\"}","output_json":"{\"iso_date\":\"2023-11-11\"}","validated":true}

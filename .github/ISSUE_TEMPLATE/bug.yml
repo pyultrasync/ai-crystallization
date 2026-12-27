@@ -1,0 +1,36 @@
+name: Something broke or surprised me
+description: The library did something you did not expect on your route.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Inputs and answers are stored as plain text. Remove anything sensitive from what you paste,
+        and do not attach `state.db`. For a vulnerability, use the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce it
+      description: The decorated function or route in a few lines, and the settings you passed.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Stage history
+      description: The output of `ai-crystallization status` for the route, and any traceback.
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Python version, operating system and release
+      placeholder: Python 3.12.3, macOS 15, release 0.1.0
+    validations:
+      required: true
