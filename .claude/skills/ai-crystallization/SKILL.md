@@ -150,11 +150,14 @@ ai-crystallization scout --state path/to/root
   `route_key`, `from_stage`, `to_stage` and `cause`. The logger `ai_crystallization.announcements`
   logs the same.
 - What to expect with the defaults. With the lookup table the library builds: the function
-  answers until 20 calls are recorded and one input has repeated, then until the table has 20
-  matching comparisons. With a candidate the user registered: comparing starts at the next call,
+  answers until 20 calls are recorded, one input has repeated and no repeated input has two
+  different answers, then until the table has 20 matching comparisons. With a candidate the
+  user registered: comparing starts at the next call,
   with no wait for 20 recorded calls or a repeat, and it answers after 20 matching comparisons.
   With no repeats and no candidate the route stays `recorded`, and `scout` prints
-  `no_repeated_inputs`. Once a candidate answers, it answers the inputs it covers, about one
+  `no_repeated_inputs`. With a repeated input that has two different answers and no candidate
+  the route also stays `recorded`, and `scout` prints `determinism_below_threshold` once 20
+  calls are recorded. Once a candidate answers, it answers the inputs it covers, about one
   answer in ten is compared with the function, and one disagreement sends the route back to
   `shadowing`.
 - A route that redaction holds with the function from its earliest answer is named by no output.
@@ -172,7 +175,8 @@ ai-crystallization scout --state path/to/root
   inside it has already been returned to the caller.
 - A candidate is tied to its compiled code. After a change of Python version, the function
   answers again until the candidate has a new window of matches.
-- An input recorded with two different answers stays with the function for good.
+- An input recorded with two different answers stays with the function for good. Before the
+  first lookup table is built, one such input keeps the whole route with the function.
 - A candidate built from the record starts with the 200 inputs recorded last.
 - The command line does not know settings passed in code: `scout` and `promote` judge with the
   defaults.

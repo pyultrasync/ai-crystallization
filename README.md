@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  Use the powerful models for hard work. Let plain code handle the small, repeated jobs.
+</p>
+
+<p align="center">
   <a href="https://github.com/pyultrasync/ai-crystallization/blob/main/LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Licence: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python 3.12+">
 </p>
@@ -24,6 +28,10 @@ code for the inputs that code covers. Everything else still goes to the model.
 It is for developers who already have a Python function that calls a model for a typed answer:
 pick a category, normalise a date, pull three fields out of a form. You add one decorator. There is
 no agent framework, and the callers of your function do not change.
+
+It suits a function that gives the same answer when an input repeats. It is not a way to save
+model calls: a simple cache does that as well or better. See
+[Why not just a cache?](#why-not-just-a-cache) and [Who it suits](#who-it-suits).
 
 ## Set it up with your AI coding agent
 
@@ -80,6 +88,8 @@ write a function, and it goes through the same checks: see [How it works](#how-i
   <a href="#install">Install</a> |
   <a href="#quick-start">Quick start</a> |
   <a href="#how-it-works">How it works</a> |
+  <a href="#why-not-just-a-cache">Why not just a cache?</a> |
+  <a href="#who-it-suits">Who it suits</a> |
   <a href="#measured-results">Measured results</a> |
   <a href="#safety-guarantees">Safety guarantees</a> |
   <a href="#known-limits">Known limits</a>
@@ -242,10 +252,97 @@ A candidate comes from one of three places:
 
 Whichever it is, it answers only after its own window of matching comparisons.
 
+## Why not just a cache?
+
+If all you want is fewer model calls, use a cache. In the one trial that compared the two on a
+steady job, a simple cache that waits for three identical answers made slightly fewer model calls
+than this library, once the library's background check calls are counted. When the instructions
+were then changed, the cache also let out fewer outdated answers.
+
+One trial, run on 27 December 2026 with version 0.1.0 and the default settings. The job: sort a
+merchant name from 1,000 purchase-card rows of November 2026 into Airlines, Lodging or Other, with
+`claude-haiku-5-5`. The model gave its first answer again on 555 of 556 exact repeats. Counted on
+the last 600 rows. The canary's sample is random, so the library was replayed with 20 seeds. The
+trial also tested a private prototype; the figures here are those of the released library, which
+was its control. The model-call counts are from an independent recompute of the trial.
+
+| On the 600 counted calls | Cache after three identical answers | ai-crystallization 0.1.0 |
+| --- | --- | --- |
+| Answered by code | 253 | 271, in every seed |
+| Code answers that differed from the model | 0 | 0 |
+| Model calls, background check calls included | 347 | median 359, range 349 to 364 |
+
+The library made more model calls than the cache in all 20 seeds. A cache after two identical
+answers made 316, with no answer different from the model. The trial asked a model twice to write
+a function for this job. The library's own check refused both: they answered 10 and 6 of 130
+recorded inputs differently from the recorded model answer. So every code answer here came from
+the lookup table, and no written function served.
+
+The change test: the same job up to row 400, then 600 calls under new instructions (Travel or
+Other). 78 of those 600 model answers were Travel, an answer that did not exist before.
+
+| After the change | Cache after three identical answers | ai-crystallization 0.1.0 |
+| --- | --- | --- |
+| Outdated answers let out | 13 | 17 at the median seed, range 6 to 48 |
+| Calls until the change was first noticed | never | median 146, range 43 to 473; never in 1 seed of 20 |
+
+The library let out fewer outdated answers than the cache in 5 seeds of 20. A first catch did not
+end them: it dropped one input, and the route went back to serving with the rest. A cache after
+two identical answers let out 42. Limits: one city, one card programme, one month, one change, and
+a replay of recorded model answers.
+
+Data: District of Columbia open data, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+What the library gives that a cache does not:
+
+- **Code you can read and test.** A rule you write, or a function a model writes, is plain Python,
+  and it answers only after it has matched your function. The candidate the library builds by
+  itself is a lookup table, which is close to a cache.
+- **A record.** The store keeps who answered each call, each comparison with its outcome, and each
+  stage change with its cause. It does not keep the input of each call, or what code answered
+  outside the sample, so it cannot list the outdated answers that went out.
+- **A check that steps back.** About 1 code answer in 10 is compared with your function, and one
+  disagreement hands the route back to your function with no human step. A cache never checks.
+- **An undo.** The `retire` command hands a serving route back to your function for good, and
+  removing the decorator leaves your function and its callers as they were. The store, with the
+  recorded inputs and answers, stays until you delete it.
+
+None of these saves model calls, and none makes the model's answers better.
+
+**The checks compare code with your function's own answers, not with the truth.** When the model is
+wrong in the same way each time, code repeats the mistake and every check passes.
+
+**A change in behaviour can take many calls to notice.** After you change the prompt or the model,
+the crystal keeps giving the old answer for an input until the canary samples that input and finds
+the difference. One catch drops that one input only: the route goes back to serving with the rest,
+and each of those waits for its own catch. The second table above has the one measurement. The
+outdated answers given meanwhile have already gone to callers.
+
+## Who it suits
+
+The library is for functions that give the same answer when an input repeats. An unsteady one may
+never leave the first stage. The first candidate is built only when no repeated input in the record
+has had two different answers. If one has, the route stays in `recorded` and your function answers
+every call. The library still records each input and answer in the store.
+
+In the same trial a second job was unsteady: sort the merchant name into one of 13 category
+groups. The model gave its first answer again on 485 of 556 exact repeats (87.2%). It
+contradicted itself at row 10, before the library's first look at the record at row 19, the 20th
+call (rows count from 0). The library never started: 0 answers by code in all 20 seeds. A cache
+after three identical answers gave 123 of the 600 counted answers, 3 of them different from the
+model.
+
+An earlier trial ran the same job on October rows. There the first contradiction came at row 26,
+after the first look. The library gave 124 of 599 counted answers by code at the median seed, 9
+of them different from the model; a cache after three identical answers gave 190, 11 different.
+
+Data: District of Columbia open data, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
 ## Measured results
 
-There is one live run against a real model, and offline replays of it. Nothing else has been
-measured.
+There is one live run of the whole loop against a real model, and offline replays of it. Two
+trials on purchase-card data came after it: see [Why not just a cache?](#why-not-just-a-cache) and
+[Who it suits](#who-it-suits).
 
 The live run measured `1a107e2` on 25 December 2026, a development commit from before the first
 release that is not in this repository. The task was to return the ISO date for a United States
@@ -274,10 +371,12 @@ inputs, under a cap on calls, see [Run the whole loop once](#run-the-whole-loop-
 
 What this does not show:
 
-- It is one run on one easy task. Normalising a date is exactly what a function does well. Messier
-  jobs, such as classifying support tickets, are untested.
+- It is one run on one easy task. Normalising a date is exactly what a function does well. On a
+  messier job, sorting merchant names into category groups, the library took over less than a
+  simple cache in one trial and nothing in the next: see [Who it suits](#who-it-suits).
 - The run went through a command line model client, not the library's own provider client.
-- No saving in time or money has been measured on real traffic.
+- No saving in time or money has been measured. In the one trial that counted model calls, a
+  simple cache made fewer.
 - The canary rate was the default, 0.1. Replayed free with seeds 1 to 50, the canary sampled 0 to
   5 of the 12 serving answers, with a median of 1, and caught the injected wrong answer under all
   50 seeds, after 1 to 42 calls (median 7, and 10 for seed 7). The harness repeats the wrong answer
@@ -289,9 +388,9 @@ What this does not show:
   limit: the run did not store the model's answer for a sampled call, so the replay uses the true
   date there.
 
-The saving shrinks as small models get cheaper. The stronger reason to use the library is an answer
-that is deterministic, that you can read and test, and that comes with a record of when code took
-over and why.
+Do not choose the library to save model calls or money. The reason to use it is an answer that is
+deterministic, that you can read and test, and that comes with a record of when code took over
+and why.
 
 ## The canary runs in the background
 
@@ -401,7 +500,7 @@ tried 3 times in all; then the call raises `ModelCallFailed`.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `min_rows` | 20 | recorded calls needed before a candidate is built; one input must also repeat |
+| `min_rows` | 20 | recorded calls needed before a candidate is built; one input must also repeat, and no repeated input may have two answers |
 | `min_window` | 20 | matching comparisons needed before a candidate answers |
 | `canary_rate` | 0.1 | share of crystal answers also compared with your function; above 0, at most 1 |
 | `canary_rng` | `random.random` | the draw behind that share, for repeatable tests |
@@ -500,8 +599,10 @@ with tempfile.TemporaryDirectory() as folder:
 
 `crystallization_report()` returns one row per route with its stage, who answered and the share of
 matches. A stored row that cannot be read is logged, skipped and counted in `unreadable_rows`.
-`render_report()` turns the rows into a text table. To add an estimate of the tokens saved,
-call `report_usage()` with the token counts inside your function, after each model call.
+`render_report()` turns the rows into a text table. To add an estimate of the tokens the crystal's
+answers did not use, call `report_usage()` with the token counts inside your function, after each
+model call. The estimate does not subtract the canary's background calls to your function, so it
+is not a saving.
 
 `route_status()` returns the stage of each route and every stage change that led to it.
 
@@ -610,7 +711,9 @@ Each guarantee names the test that holds it.
   `tests/test_generate_decorated.py::test_only_the_developer_starts_the_builder`
 
 The canary checks a sample. A wrong crystal answer outside the sample is not noticed, and one inside
-it has already been returned to the caller.
+it has already been returned to the caller. Every comparison is with your function's own answer,
+not with the truth, and a change in your prompt or model can take many calls to notice: see
+[Why not just a cache?](#why-not-just-a-cache).
 
 ## Known limits
 
@@ -639,7 +742,9 @@ it has already been returned to the caller.
   when they come back. The first start on a store of an earlier version reads its records once.
 - Record files of earlier versions, from before `state.db` held everything, are not read.
 - An input recorded with two different answers is left out of the lookup table for good, so one
-  inconsistent answer from your function keeps that input with your function. After a canary
+  inconsistent answer from your function keeps that input with your function. Before the first
+  candidate is built, one such input keeps the whole route with your function: see
+  [Who it suits](#who-it-suits). After a canary
   disagreement the route goes back to `shadowing`, a new table is built without that input, and the
   route returns to `serving` by itself after `min_window` matches. In an offline test with two inputs
   called equally often and `min_window=4`, 206 of the next 400 calls went back to the function: 200
