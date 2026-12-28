@@ -134,6 +134,14 @@ def test_quick_start_ends_on_the_serving_stage_with_the_canary_sampling(tmp_path
     assert 0 < len(found["checks"]) < found["crystal_calls"]  # a sample, not every answer
 
 
+def test_the_candidate_example_says_which_candidate_can_never_answer():
+    assert (
+        "A candidate with no stable identity, such as a function that captures a dictionary or a "
+        "list, can never answer, because a promotion belongs to one exact candidate and this one "
+        "cannot be recognised as the one that earned it."
+    ) in " ".join(_section("Bring your own candidate").split())
+
+
 def test_stage_change_section_is_complete_and_its_callback_tells_the_causes_apart(capsys):
     section = _section("Stage changes")
     fields = [field.name for field in dataclasses.fields(StageChange)]

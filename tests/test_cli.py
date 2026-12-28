@@ -120,6 +120,17 @@ def test_the_installed_command_is_main_and_its_help_lists_every_command(capsys):
     assert listed == [*COMMANDS, *ACTIONS, "loop"]
 
 
+@pytest.mark.parametrize("argv", [["--help"], ["report", "--help"]])
+def test_the_help_of_report_says_who_answered_and_claims_no_saving(capsys, argv):
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(argv)
+
+    assert stopped.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())  # the help wraps at the terminal width
+    assert "who answered each route's calls" in text
+    assert "sav" not in text  # neither "what that saved" nor any other saving claim
+
+
 def test_status_prints_what_route_status_returns(tmp_path, announced, capsys):
     expected = []
     for route in route_status(state_path=tmp_path / "state.db"):

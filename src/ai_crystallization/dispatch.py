@@ -32,7 +32,7 @@ live function reported, if any. A call that raises writes none.
 A route with no persisted state is RECORDED, the stage every route starts on. A
 SERVING route with no recorded promoted candidate, as in state files written before it was
 recorded, returns live answers until its current candidate is promoted. A candidate whose
-identity is None is never the promoted one.
+identity is None is never the promoted one, and the first call that finds it logs one warning.
 
 The first call for a route with no registered candidate loads the one `build_candidate` stored
 in the state database (see `open_candidates`), and a later call loads one that another process has
@@ -49,6 +49,9 @@ no candidate, and at most MAX_ROWS_PER_CALL otherwise (see `state.py`).
 
 After a call is recorded, the route makes the transitions its evidence supports (see
 `advancement.py`), unless `auto_advance` is False.
+
+The first call of a process that finds a repeated input with two answers in the record then logs one
+warning for the route, with the counts that the report also shows.
 
 A storage fault does not cost the caller the answer. A row that cannot be written is logged and
 lost. If the stored state cannot be read, or its stage is empty or one this version does not know,
@@ -73,6 +76,7 @@ from __future__ import annotations
 import logging
 import random
 import sqlite3
+import threading
 import time
 from dataclasses import replace
 from functools import partial
@@ -93,6 +97,7 @@ from .build import (
     lookup_declines,
     may_shadow,
     open_candidates,
+    two_answer_counts,
 )
 from .calls import CallRow, TokenUsage, append_call, collect_usage
 from .canary import DEFAULT_CANARY_RATE, canary_compare, run_in_background
@@ -110,6 +115,11 @@ __all__ = ["serve"]
 _log = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+_warned: set[tuple[Path, str]] = set()  # the (store, route) pairs `_warn_two_answers` has logged
+# Per (store, route), the last candidate `_warn_no_identity` has logged.
+_unstable: dict[tuple[Path, str], Callable[..., object]] = {}
+_WARNED_LOCK = threading.Lock()
 
 
 def _check_settings(
@@ -197,6 +207,49 @@ def _demote_promoted(
             and state.promoted_candidate == promoted
         ):
             demote_persisted(store, route_key, Stage.SERVING, ts=ts, evidence=evidence, cause=cause)
+
+
+def _warn_two_answers(state_path: Path, route_key: str) -> None:
+    """Log, once per route and process, that the record holds a repeated input with two answers.
+    It reads the stored totals, and nothing once the route has warned."""
+    key = (state_path.absolute(), route_key)
+    if key in _warned:
+        return
+    try:
+        counts = two_answer_counts(route_key, StateStore(state_path, only=route_key))
+    except (OSError, sqlite3.Error):  # must not cost the caller the answer
+        _log.exception("the recorded answers of route %r could not be counted", route_key)
+        return
+    if counts is None:
+        return
+    with _WARNED_LOCK:
+        if key in _warned:
+            return
+        _warned.add(key)
+    _log.warning(
+        "route %r has two answers for %d of %d repeated inputs: no code is built for those inputs, "
+        "and they stay with the function",
+        route_key,
+        *counts,
+    )
+
+
+def _warn_no_identity(state_path: Path, crystal: Crystal) -> None:
+    """Log, once for each candidate, that `crystal` has no stable identity and so never answers.
+    Only a candidate registered by hand can lack one. The text quotes no captured value."""
+    key = (state_path.absolute(), crystal.route_key)
+    candidate = crystal.impl if crystal.adapts is None else crystal.adapts
+    with _WARNED_LOCK:
+        if _unstable.get(key) is candidate:
+            return
+        _unstable[key] = candidate
+    _log.warning(
+        "candidate %s of route %r can never answer: it has no stable identity, because of what it "
+        "captures or is. Only a plain function has one, and only if its captured, default and "
+        "partial values are None, numbers, strings, bytes, or tuples or frozensets of them",
+        crystal_id(crystal),
+        crystal.route_key,
+    )
 
 
 def _redacted(route: Route, value: BaseModel, schema: type[BaseModel]) -> BaseModel | None:
@@ -561,10 +614,13 @@ async def _serve(
     ):
         _open_candidates(route, state_path, crystals, auto_advance)
     crystal = crystals.get(route.key)  # read once: the candidate checked is the one that runs
+    identity = None if crystal is None else crystal.identity
+    if crystal is not None and identity is None:
+        _warn_no_identity(state_path, crystal)
     unproven = (
         stage is Stage.SERVING
         and crystal is not None
-        and (promoted is None or crystal.identity != promoted)
+        and (promoted is None or identity != promoted)
     )
     answering = None if unproven else crystal  # who may answer on a SERVING route
     if unproven and auto_advance and crystal is not None and promoted is not None:
@@ -593,6 +649,7 @@ async def _serve(
             record_for_lookup(answer)
         record("model")
         advance_on_evidence()
+        _warn_two_answers(state_path, route.key)
         return answer
     if stage is Stage.RETIRED:
         answer = await live_answer(payload)
@@ -605,6 +662,7 @@ async def _serve(
             answered = timer()
             draw = canary_rng()
             record("crystal")  # before the comparison starts, which shares this call's variables
+            _warn_two_answers(state_path, route.key)
             if draw < canary_rate:
                 try:
                     # Copies: the caller may change its input and the answer once it has them.
@@ -623,4 +681,5 @@ async def _serve(
             _log.exception("corpus row for %r was not written", route.key)
     record("model")
     advance_on_evidence()
+    _warn_two_answers(state_path, route.key)  # last: a demotion above may change what counts
     return answer
