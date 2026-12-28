@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -432,3 +433,45 @@ def test_crystallize_promotes_the_users_candidate_not_its_wrapper(lab):
         recorded.append(lab.promoted())
     assert None not in recorded
     assert recorded[0] != recorded[1]
+
+
+def _identity_warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "no stable identity" in r.getMessage()]
+
+
+@pytest.mark.parametrize("value", [{"key": "private"}, ["private"]], ids=["dict", "list"])
+def test_each_candidate_without_a_stable_identity_is_warned_about_once(lab, caplog, value):
+    crystals = _registry(_capturing(value))
+    for _ in range(3):
+        assert lab.call(crystals) == "live"
+    [warning] = _identity_warnings(caplog)
+    assert "_capturing.<locals>.impl of route 'greet' can never answer" in warning
+    assert "it has no stable identity, because of what it captures" in warning
+    assert "private" not in caplog.text
+
+    crystals.register(Crystal(route_key="greet", impl=_capturing(value)))
+    for _ in range(3):
+        lab.call(crystals)
+    assert len(_identity_warnings(caplog)) == 2
+
+
+@pytest.mark.parametrize(
+    ("value", "count"), [({"Amir": "live"}, 1), ("live", 0)], ids=["dict", "stable"]
+)
+def test_decorated_function_warns_only_without_a_stable_identity(lab, caplog, value, count):
+    crystals = CrystalRegistry()
+    crystals.register(Crystal(route_key="greet", impl=_capturing(value)))
+
+    @crystallize(crystals=crystals, root=lab.root, name="greet", canary_rng=lambda: 0.99)
+    def greet(name: str) -> str:
+        return "live"
+
+    assert [greet("Amir") for _ in range(3)] == ["live"] * 3
+    assert len(_identity_warnings(caplog)) == count
+
+
+def test_concurrent_first_calls_give_one_warning(lab, caplog):
+    crystals = _registry(_capturing(["mutable"]))
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda _: lab.call(crystals), range(8))) == ["live"] * 8
+    assert len(_identity_warnings(caplog)) == 1

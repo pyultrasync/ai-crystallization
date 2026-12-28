@@ -180,7 +180,7 @@ ai-crystallization scout --state path/to/root
 - A candidate built from the record starts with the 200 inputs recorded last.
 - The command line does not know settings passed in code: `scout` and `promote` judge with the
   defaults.
-- Version 0.1.0. The API will change before 1.0.
+- Version 0.1.1. The API will change before 1.0.
 
 ## Undo
 

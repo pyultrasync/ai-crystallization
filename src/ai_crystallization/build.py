@@ -219,6 +219,18 @@ def corpus_totals(
     return CorpusTotals(sum(counts), sum(times > 1 for times in counts), 0)
 
 
+def two_answer_counts(route_key: str, store: StateStore) -> tuple[int, int] | None:
+    """The route's inputs recorded with more than one output, and those recorded more than once,
+    from the stored totals. None when no input has two outputs.
+
+    Also None after a demotion for an unloadable candidate: the record may then hold outputs of an
+    older schema, which `evidence_filter` leaves out, so those inputs may be answered by code."""
+    _, repeated, conflicting, _ = store.corpus_totals(route_key)
+    if not conflicting or store.has_moved(route_key, Stage.SERVING.value, Stage.RECORDED.value):
+        return None
+    return conflicting, repeated
+
+
 def _reproduces(result: ReplayResult, store: StateStore) -> bool:
     """Does the candidate pass, judged by `_recent_evidence`? If it declined all of that and the
     record may hold more inputs than were read, it is not refused: it may answer older ones."""
@@ -344,8 +356,8 @@ def open_candidates(
     elif (
         stage is Stage.SERVING
         and current is not None
-        and current is not waiting
         and current.identity != promoted
+        and (promoted is None or load_promoted(route, promoted, store, crystals) is None)
     ):
         _log.warning(
             "route %r is serving but its promoted crystal is not loaded: the model answers",

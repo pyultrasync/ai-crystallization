@@ -1,6 +1,6 @@
 [project]
 name = "ai-crystallization"
-version = "0.1.0"
+version = "0.1.1"
 description = "Turn a repeated LLM call into plain Python code once it has earned it: record, compare in shadow, then serve with a canary"
 readme = "README.md"
 requires-python = ">=3.12"

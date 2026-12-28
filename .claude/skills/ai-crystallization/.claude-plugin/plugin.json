@@ -1,7 +1,7 @@
 {
   "name": "ai-crystallization",
   "displayName": "ai-crystallization",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Let plain code take over a repeated model call in a Python project, but only after it has matched the model on real calls. Claude finds one suitable call, shows what would change and waits for your yes.",
   "author": { "name": "pyultrasync", "url": "https://github.com/pyultrasync" },
   "homepage": "https://tools.pyultrasync.com",

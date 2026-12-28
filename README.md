@@ -95,7 +95,7 @@ write a function, and it goes through the same checks: see [How it works](#how-i
   <a href="#known-limits">Known limits</a>
 </p>
 
-Version 0.1.0. The library is young, and the API will change before 1.0. Until 1.0 these keep
+Version 0.1.1. The library is young, and the API will change before 1.0. Until 1.0 these keep
 working across releases: the `crystallize` decorator and its parameters, `serve()`,
 `CrystalRegistry`, `Route`, `Crystal` and `CrystalMiss`, the command names, and opening an existing
 `state.db` with the same or a later version (an earlier version may refuse a store that a later one
@@ -291,6 +291,11 @@ end them: it dropped one input, and the route went back to serving with the rest
 two identical answers let out 42. Limits: one city, one card programme, one month, one change, and
 a replay of recorded model answers.
 
+Version 0.1.1 was replayed offline on the same recorded model answers of this trial and of the
+unsteady job below, with no model call. This is data that had already been seen, not a new test.
+On every call, in all 20 seeds, 0.1.1 gave the same answers as 0.1.0 and made the same choice
+between code and your function.
+
 Data: District of Columbia open data, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
 What the library gives that a cache does not:
@@ -323,7 +328,10 @@ outdated answers given meanwhile have already gone to callers.
 The library is for functions that give the same answer when an input repeats. An unsteady one may
 never leave the first stage. The first candidate is built only when no repeated input in the record
 has had two different answers. If one has, the route stays in `recorded` and your function answers
-every call. The library still records each input and answer in the store.
+every call. The library still records each input and answer in the store. Put plainly: if one input
+gets two different answers before the first table is built, that route gives no code answers, unless
+you register a candidate of your own. The library logs one warning per route and process when the
+record holds such an input, and `report` counts them.
 
 In the same trial a second job was unsteady: sort the merchant name into one of 13 category
 groups. The model gave its first answer again on 485 of 556 exact repeats (87.2%). It
@@ -450,6 +458,10 @@ with tempfile.TemporaryDirectory() as folder:
 ```
 
 The last line shows who answered each call: `model` means your function.
+
+A candidate with no stable identity, such as a function that captures a dictionary or a list, can
+never answer, because a promotion belongs to one exact candidate and this one cannot be recognised
+as the one that earned it.
 
 ## Use a built-in model
 
@@ -709,6 +721,9 @@ Each guarantee names the test that holds it.
   `tests/test_redaction.py::test_input_redacted_route_is_served_and_the_original_is_nowhere`
 - Decorating and calling your function never ask a model to write a candidate.
   `tests/test_generate_decorated.py::test_only_the_developer_starts_the_builder`
+- The library is for functions that give the same answer when an input repeats, and it logs one
+  warning per route and process when yours does not, as held by
+  `tests/test_contradiction_rebuild.py::test_two_answers_are_logged_once_and_counted_in_the_report`.
 
 The canary checks a sample. A wrong crystal answer outside the sample is not noticed, and one inside
 it has already been returned to the caller. Every comparison is with your function's own answer,

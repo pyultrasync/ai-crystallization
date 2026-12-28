@@ -48,7 +48,7 @@ from .state import STORE_FILE, StateStore, utc_text
 _COMMANDS = {
     "status": "the stage of each route and every stage change that led to it",
     "scout": "whether the recorded calls of each route are regular enough to build a candidate",
-    "report": "who answered each route's calls and what that saved",
+    "report": "who answered each route's calls",
 }
 _ACTIONS = {
     "build": "build a candidate from the recorded calls; a scouted route moves to built",

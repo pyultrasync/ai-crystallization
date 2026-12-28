@@ -172,7 +172,7 @@ def test_identity_from_another_python_or_library_version_recovers(tmp_path, monk
     assert app.state().promoted_candidate not in (None, old)
 
 
-def test_changed_output_schema_recovers_from_new_recordings_only(tmp_path):
+def test_changed_output_schema_recovers_from_new_recordings_only(tmp_path, caplog):
     _serving(tmp_path)
     app = App(tmp_path, MoodyOut)
     app.repeat(19)
@@ -189,6 +189,7 @@ def test_changed_output_schema_recovers_from_new_recordings_only(tmp_path):
     app.repeat(1)
     assert app.model_calls == 20
     assert app.demotions() == [DEMOTION]
+    assert "two answers" not in caplog.text  # the older schema's outputs are no second answer
 
 
 def test_mismatch_in_the_new_window_blocks_serving(tmp_path):

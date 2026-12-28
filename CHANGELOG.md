@@ -2,6 +2,23 @@
 
 Releases are listed newest first. Each release is one commit on `main`.
 
+## 0.1.1
+
+Small fixes and plainer text. The way a route builds, checks and serves code is unchanged: an
+offline replay of the recorded trials gave the same answers as 0.1.0 on every call.
+
+- A route whose record holds a repeated input with two different answers now logs one warning per
+  route and process, with the counts. `crystallization_report()` gives them as
+  `two_answer_inputs` and `repeated_inputs`, and `report` prints them on a line of their own.
+- A candidate registered by hand that has no stable identity, such as a function that captures a
+  dictionary or a list, can never answer. The first call that finds it now logs one warning.
+- The warning "route is serving but its promoted crystal is not loaded" is logged only when no
+  stored copy of the promoted candidate can run.
+- The help text of `report` no longer says what the report saved.
+- The README says when a cache is the better choice and makes no saving claim.
+- The README and the agent setup skill say that, before the first table is built, one repeated
+  input with two different answers keeps the whole route with your function.
+
 ## 0.1.0
 
 The first public release.

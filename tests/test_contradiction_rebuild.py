@@ -16,8 +16,11 @@ from ai_crystallization import (
     CrystalRegistry,
     Route,
     build_candidate,
+    crystallization_report,
     crystallize,
+    dispatch,
     read_ledger,
+    render_report,
     serve,
     wait_for_comparisons,
 )
@@ -130,8 +133,20 @@ class DecoratedApp(App):
         self.call = greet
 
 
+def _warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def _two_answers(varying: int, repeated: int) -> str:
+    return (
+        f"route 'greet' has two answers for {varying} of {repeated} repeated inputs: no code is "
+        "built for those inputs, and they stay with the function"
+    )
+
+
 both_apps = pytest.mark.parametrize("app_type", [App, DecoratedApp])
 ALL = ["Amir", "Bea", "Cleo"]
+NOT_LOADED = "route 'greet' is serving but its promoted crystal is not loaded: the model answers"
 
 
 def _shadowing(app: App) -> App:
@@ -227,7 +242,7 @@ def test_without_enough_evidence_the_model_keeps_answering(tmp_path, caplog, fir
     assert app.call("Amir") == "changed"
     assert app.calls(*later) == len(later)
     assert (len(app.stored()), app.stage()) == (1, "shadowing")
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert _warnings(caplog) == [_two_answers(1, 1 if len(set(first)) == 1 else 2)]
 
 
 def test_rebuilds_once_and_again_after_a_second_contradiction(tmp_path):
@@ -277,6 +292,43 @@ def test_contradicted_replacement_is_rebuilt_while_the_promoted_lookup_serves(tm
     assert app.state().promoted_candidate == app.stored()[2].identity
     assert app.calls(*ALL, "Eve") == 0
     assert app.calls("Dara") == 1
+
+
+@both_apps
+def test_second_rebuild_in_a_row_does_not_report_the_promoted_lookup_as_lost(
+    tmp_path, caplog, app_type
+):
+    app = _serving(app_type(tmp_path))
+    promoted = app.state().promoted_candidate
+    assert app.calls("Dara", "Eve", "Dara") == 3
+    assert app.answers()[1:] == [[*ALL, "Dara", "Eve"]]
+    app.replies["Dara"] = "changed"
+    assert app.call("Dara") == "changed"
+    assert app.answers()[2:] == [[*ALL, "Eve"]]
+    assert (app.stage(), app.state().promoted_candidate) == ("serving", promoted)
+    assert app.calls(*ALL) == 0
+    assert NOT_LOADED not in _warnings(caplog)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM candidates WHERE version = 1",
+        "UPDATE candidates SET candidate = replace(candidate, 'hello', 'jello') WHERE version = 1",
+    ],
+    ids=["no-copy", "copy-does-not-load"],
+)
+def test_promoted_lookup_without_a_copy_that_runs_is_reported(tmp_path, caplog, damage):
+    app = _serving(App(tmp_path))
+    app.calls("Dara", "Eve")
+    app.build()
+    with closing(sqlite3.connect(app.state_path)) as db, db:
+        assert db.execute(damage).rowcount == 1
+    app.replies["Dara"] = "changed"
+    app.calls("Dara")  # contradicts version 2, which is rebuilt
+    assert app.calls("Amir") == 1
+    assert app.stage() == "serving"
+    assert NOT_LOADED in _warnings(caplog)
 
 
 def test_recovery_continues_after_a_restart(tmp_path):
@@ -362,3 +414,37 @@ def test_without_auto_advance_contradictions_are_only_recorded(tmp_path):
     assert app.recorded("Amir") == ["hello", "changed"]
     assert app.recorded("Bea") == ["hello"] * 5
     assert (len(app.stored()), app.stage()) == (1, "shadowing")
+
+
+@both_apps
+def test_two_answers_are_logged_once_and_counted_in_the_report(
+    tmp_path, monkeypatch, caplog, app_type
+):
+    app = app_type(tmp_path, min_rows=100)
+    app.calls("Bea", "Bea", "Amir", "Cleo")
+    assert _warnings(caplog) == []
+    app.replies |= {"Amir": "changed", "Cleo": "changed"}
+    app.calls("Amir")
+    assert _warnings(caplog) == [_two_answers(1, 2)]
+    app.calls("Cleo", "Amir")
+    app_type(tmp_path, min_rows=100).calls("Bea")
+    assert _warnings(caplog) == [_two_answers(1, 2)]
+
+    [row] = crystallization_report(state_path=app.state_path)
+    assert (row.two_answer_inputs, row.repeated_inputs) == (2, 3)
+    assert render_report([row]).endswith("\nrepeated inputs with two answers: greet 2 of 3")
+
+    caplog.clear()
+    monkeypatch.setattr(dispatch, "_warned", set())  # as in a new process
+    app_type(tmp_path, min_rows=100).calls("Bea", "Bea")
+    assert _warnings(caplog) == [_two_answers(2, 3)]
+
+
+@both_apps
+def test_steady_function_has_no_warning_and_no_counts(tmp_path, caplog, app_type):
+    app = app_type(tmp_path)
+    app.calls("Amir", "Amir", "Bea", "Bea")
+    assert _warnings(caplog) == []
+    [row] = crystallization_report(state_path=app.state_path)
+    assert (row.two_answer_inputs, row.repeated_inputs) == (None, None)
+    assert "two answers" not in render_report([row])

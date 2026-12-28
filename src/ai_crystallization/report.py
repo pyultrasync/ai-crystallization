@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .announcements import StageChange
+from .build import two_answer_counts
 from .calls import CallRow, read_calls
 from .corpus import read_corpus
 from .lifecycle import Stage, _window
@@ -60,6 +61,10 @@ class RouteReport:
     estimated_tokens_avoided: float | None  # None when no model call recorded usage
     coverage: float | None = None  # `ShadowWindow.coverage`; None without shadow rows
     unreadable_rows: int = 0  # stored calls, comparisons and examples that could not be read
+    # Inputs recorded with two answers, which stay with the function, and all inputs recorded more
+    # than once. Both are None when no input has two answers (see `two_answer_counts`).
+    two_answer_inputs: int | None = None
+    repeated_inputs: int | None = None
 
 
 @dataclass(frozen=True)
@@ -166,6 +171,7 @@ def crystallization_report(
         crystal_calls = len(rows) - len(model_rows)
         window = _window(store, key, store.newest_compared(key))
         fitness = _scout_fitness(state_path, key, unreadable)  # also counts unreadable examples
+        two_answers, repeated = two_answer_counts(key, store) or (None, None)
         report.append(
             RouteReport(
                 route_key=key,
@@ -177,6 +183,8 @@ def crystallization_report(
                 estimated_tokens_avoided=_tokens_avoided(crystal_calls, model_rows),
                 coverage=window.coverage if window.total else None,
                 unreadable_rows=unreadable[key],
+                two_answer_inputs=two_answers,
+                repeated_inputs=repeated,
             )
         )
     return report
@@ -195,8 +203,9 @@ def render_table(table: Sequence[Sequence[str]]) -> str:
 
 
 def render_report(report: Sequence[RouteReport]) -> str:
-    """The report as a plain-text table with one line per route, and a last line that counts the
-    unreadable rows if there are any."""
+    """The report as a plain-text table with one line per route, then a line that counts the
+    repeated inputs with two answers and a last line that counts the unreadable rows, each only if
+    there are any."""
     if not report:
         return "No routes recorded."
     table = [_HEADER] + [
@@ -213,5 +222,12 @@ def render_report(report: Sequence[RouteReport]) -> str:
         for r in report
     ]
     text = render_table(table)
+    varying = [
+        f"{r.route_key} {r.two_answer_inputs:,d} of {r.repeated_inputs:,d}"
+        for r in report
+        if r.two_answer_inputs is not None
+    ]
+    if varying:
+        text += f"\nrepeated inputs with two answers: {', '.join(varying)}"
     skipped = [f"{r.route_key} {r.unreadable_rows:,d}" for r in report if r.unreadable_rows]
     return f"{text}\nunreadable rows skipped: {', '.join(skipped)}" if skipped else text
