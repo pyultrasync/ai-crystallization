@@ -46,13 +46,13 @@ class EchoOut(BaseModel):
 
 
 class ServeApp:
-    """One route. Call 1 stays recorded, call 2 reaches shadowing, call 3 reaches serving, and
-    the canary checks every later crystal answer."""
+    """One route. Calls 1 and 2 stay recorded, call 3 reaches shadowing, call 4 reaches serving,
+    and the canary checks every later crystal answer."""
 
     def __init__(self, root: Path, key: str = "echo", **settings: Any) -> None:
         self.root = root
         self.key = key
-        self.settings = {"min_rows": 2, "min_window": 1, "canary_rate": 1} | settings
+        self.settings = {"min_rows": 3, "min_window": 1, "canary_rate": 1} | settings
         self.reply = "hi"
         self.route = Route(key, EchoIn, EchoOut, "Echo the text.")
         self.crystals = CrystalRegistry()
@@ -69,7 +69,7 @@ class ServeApp:
         ).text
 
     def loop(self) -> None:
-        assert [self.call() for _ in range(3)] == ["hi"] * 3
+        assert [self.call() for _ in range(4)] == ["hi"] * 4
         self.reply = "changed"
         assert self.call() == "hi"  # the crystal's answer; the canary demotes the route
         wait_for_comparisons()
@@ -125,7 +125,7 @@ def _lines(changes: list[StageChange]) -> list[str]:
 def test_whole_loop_is_announced_once_per_history_row(tmp_path, caplog, app_type):
     seen: list[StageChange] = []
     app = app_type(tmp_path, on_stage_change=seen.append)
-    assert app.call() == "hi"
+    assert [app.call(), app.call()] == ["hi", "hi"]
     assert (app.history(), seen, _logged(caplog)) == ([], [], [])
 
     assert [app.call(), app.call()] == ["hi", "hi"]
@@ -188,7 +188,7 @@ def test_interrupt_in_a_callback_reaches_the_caller(tmp_path):
         raise KeyboardInterrupt
 
     app = ServeApp(tmp_path, on_stage_change=interrupt)
-    assert app.call() == "hi"
+    assert [app.call(), app.call()] == ["hi", "hi"]
     with pytest.raises(KeyboardInterrupt):
         app.call()
     assert _moves(app.history()) == TO_SHADOWING
@@ -210,7 +210,7 @@ def test_callback_sees_the_stored_change_and_may_use_the_library(tmp_path):
 
 def test_recovery_of_an_unloadable_candidate_is_announced(tmp_path, caplog):
     before = ServeApp(tmp_path)
-    assert [before.call() for _ in range(3)] == ["hi"] * 3
+    assert [before.call() for _ in range(4)] == ["hi"] * 4
     old = before.history()
     assert _moves(old) == LOOP[:-1]
     with closing(sqlite3.connect(before.state_path)) as db:
@@ -236,7 +236,7 @@ def test_moves_made_by_hand_are_announced(tmp_path, caplog):
         locked.append(crystal._REGISTER_LOCK.locked())
 
     app = ServeApp(tmp_path, auto_advance=False)
-    assert app.call() == "hi"
+    assert [app.call() for _ in range(3)] == ["hi"] * 3
     paths = {"state_path": app.state_path, "crystals": app.crystals}
 
     store = StateStore(app.state_path, record)

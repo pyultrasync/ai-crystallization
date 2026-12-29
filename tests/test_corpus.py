@@ -91,17 +91,17 @@ def test_utc_text_is_one_fixed_format():
 
 
 def test_corpus_and_route_state_times_are_utc_in_that_format(tmp_path):
-    @crystallize(crystals=CrystalRegistry(), root=tmp_path, name="shout", min_rows=2)
+    @crystallize(crystals=CrystalRegistry(), root=tmp_path, name="shout", min_rows=3)
     def shout(text: str) -> str:
         return text.upper()
 
-    assert [shout("a"), shout("a")] == ["A", "A"]
+    assert [shout("a") for _ in range(3)] == ["A"] * 3
 
     store = StateStore(tmp_path / "state.db")
     store.load()
     history = [row.ts for row in store.get_route("shout").history]
     corpus = [row.ts for row in read_corpus("shout", tmp_path / "state.db")]
-    assert (len(history), len(corpus)) == (3, 2)
+    assert (len(history), len(corpus)) == (3, 3)
     for text in history + corpus:
         seconds = datetime.fromisoformat(text).timestamp()
         assert utc_text(seconds) == text

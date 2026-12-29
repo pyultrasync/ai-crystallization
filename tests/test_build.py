@@ -25,6 +25,7 @@ from ai_crystallization import (
 )
 from ai_crystallization.lifecycle import advance_persisted
 from ai_crystallization.state import StateStore
+from conftest import check_first_table
 
 pytestmark = pytest.mark.unit
 
@@ -87,22 +88,26 @@ def lab(tmp_path) -> Lab:
 
 
 def test_answers_a_recorded_input_and_misses_an_unseen_one(lab):
-    lab.call("Amir", "hello Amir")
-    lab.call("Bea", "yo Bea")
+    for _ in range(3):
+        lab.call("Amir", "hello Amir")
+        lab.call("Bea", "yo Bea")
+    for name in ("Cleo", "Cleo", "Dara"):  # fewer than three answers
+        lab.call(name, "hey")
     lab.advance(Stage.RECORDED)
 
     result = lab.build()
 
-    assert (result.outcome, result.answered_inputs) == ("built", 2)
+    assert (result.outcome, result.answered_inputs, result.unusable_inputs) == ("built", 2, 2)
     assert lab.crystals.dispatch("greet", GreetIn(name="Amir")) == GreetOut(greeting="hello Amir")
     assert lab.crystals.dispatch("greet", GreetIn(name="Bea")) == GreetOut(greeting="yo Bea")
-    for unseen in (GreetIn(name="amir"), GreetIn(name="Zed"), OtherIn(name="Amir")):
+    names = ("amir", "Zed", "Cleo", "Dara")
+    for declined in (*[GreetIn(name=name) for name in names], OtherIn(name="Amir")):
         with pytest.raises(CrystalMiss):
-            lab.crystals.dispatch("greet", unseen)
+            lab.crystals.dispatch("greet", declined)
 
 
 def test_conflicting_outputs_miss_and_repeated_equal_outputs_answer(lab):
-    for greeting in ("hello", "hello", "hi"):  # a majority or latest vote would pick one
+    for greeting in ("hello", "hello", "hello", "hi"):  # a majority or latest vote would pick one
         lab.call("Amir", greeting)
     for _ in range(3):
         lab.call("Bea", "yo Bea")
@@ -117,7 +122,8 @@ def test_conflicting_outputs_miss_and_repeated_equal_outputs_answer(lab):
 
 
 def test_rows_not_validated_are_ignored(lab):
-    lab.call("Amir", "hello")
+    for _ in range(3):
+        lab.call("Amir", "hello")
     lab.corpus.append("greet", '{"name":"Amir"}', '{"greeting":"broken"}', False)
     lab.corpus.append("greet", '{"name":"Bea"}', '{"greeting":"broken"}', False)
     lab.advance(Stage.RECORDED)
@@ -129,7 +135,8 @@ def test_rows_not_validated_are_ignored(lab):
 
 
 def test_registers_the_next_version_and_leaves_the_serving_one_unchanged(lab):
-    lab.call("Amir", "recorded")
+    for _ in range(3):
+        lab.call("Amir", "recorded")
     first = lab.crystals.register(
         Crystal(route_key="greet", impl=lambda _: GreetOut(greeting="first"))
     )
@@ -151,6 +158,28 @@ def test_registers_the_next_version_and_leaves_the_serving_one_unchanged(lab):
     assert lab.call("Amir", "live") == "live"  # the new version is shadowed, not served
     row = read_ledger(lab.shadow)[-1]
     assert (row.outcome, row.candidate) == ("diff", built.identity)
+
+
+def test_first_table_check_fails_on_an_input_recorded_twice(lab):
+    for name in ("Amir", "Bea", "Amir", "Bea", "Amir"):
+        lab.call(name, "hello")
+    lab.advance(Stage.RECORDED)
+    # Called directly: a build leaves an input recorded twice out of its table.
+    table = (('{"name":"Bea"}', '{"greeting":"hello"}'),)
+    with pytest.raises(pytest.fail.Exception, match="Bea"):
+        check_first_table(ROUTE, StateStore(lab.state), table)
+    assert lab.build().answered_inputs == 1
+    lab.call("Bea", "hello")
+    assert lab.build().answered_inputs == 2
+
+
+def test_first_table_check_fails_on_three_answers_that_differ(lab):
+    for greeting in ("hello", "hello", "hi"):
+        lab.call("Amir", greeting)
+    # Called directly: a build leaves an input with two answers out of its table.
+    table = (('{"name":"Amir"}', '{"greeting":"hello"}'),)
+    with pytest.raises(pytest.fail.Exception, match="Amir"):
+        check_first_table(ROUTE, StateStore(lab.state), table)
 
 
 def test_no_consistent_input_registers_nothing_and_says_so(lab):
@@ -176,7 +205,8 @@ def test_output_that_does_not_reload_is_not_answered(lab):
     class AliasedOut(BaseModel):
         greeting: str = Field(alias="g")  # recorded by field name, loaded by alias
 
-    lab.call("Amir", "hello")
+    for _ in range(3):
+        lab.call("Amir", "hello")
     lab.advance(Stage.RECORDED)
 
     result = lab.build(Route("greet", GreetIn, AliasedOut, ""))
@@ -195,8 +225,9 @@ def test_refuses_a_route_that_is_not_scouted_or_is_retired(lab, stage):
 
 
 def test_identity_follows_the_answers_not_the_recording_order(lab):
-    lab.call("Amir", "hello")
-    lab.call("Bea", "yo")
+    for _ in range(3):
+        lab.call("Amir", "hello")
+        lab.call("Bea", "yo")
     lab.advance(Stage.RECORDED)
     first = lab.build().crystal.identity
     assert first is not None
@@ -206,12 +237,14 @@ def test_identity_follows_the_answers_not_the_recording_order(lab):
         db.execute("UPDATE corpus SET id = -id")  # reverses the recorded order
     assert lab.build(crystals=CrystalRegistry()).crystal.identity == first
 
-    lab.call("Cleo", "hey")
+    for _ in range(3):
+        lab.call("Cleo", "hey")
     assert lab.build().crystal.identity != first
 
 
 def test_built_candidate_is_shadowed_promoted_and_survives_a_restart(lab):
-    lab.call("Amir", "hello")
+    for _ in range(3):
+        lab.call("Amir", "hello")
     lab.advance(Stage.RECORDED)
     lab.build()
     lab.advance(Stage.SCOUTED)

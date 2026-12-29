@@ -58,12 +58,13 @@ def _store(root: Path) -> StateStore:
 
 
 def _record(corpus: CorpusRecorder, greeting: str) -> None:
-    corpus.append(
-        "r",
-        GreetIn(name="Amir").model_dump_json(),
-        GreetOut(greeting=greeting).model_dump_json(),
-        True,
-    )
+    for _ in range(3):
+        corpus.append(
+            "r",
+            GreetIn(name="Amir").model_dump_json(),
+            GreetOut(greeting=greeting).model_dump_json(),
+            True,
+        )
 
 
 def _run(worker, root: Path, names=NAMES, exitcode: int = 0) -> dict[str, object]:

@@ -19,7 +19,6 @@ from .announcements import StageCallback
 from .canary import DEFAULT_CANARY_RATE
 from .crystal import Crystal, CrystalRegistry
 from .dispatch import _check_settings, _serve, serve
-from .lifecycle import DEFAULT_MIN_WINDOW
 from .routes import Route
 from .scout import _MIN_ROWS_DEFAULT
 from .state import STORE_FILE
@@ -130,7 +129,7 @@ def crystallize(
     auto_advance: bool = True,
     canary_rate: float = DEFAULT_CANARY_RATE,
     canary_rng: Callable[[], float] = random.random,
-    min_window: int = DEFAULT_MIN_WINDOW,
+    min_window: int | None = None,
     min_rows: int = _MIN_ROWS_DEFAULT,
     on_stage_change: StageCallback | None = None,
     redact: Callable[[BaseModel], BaseModel] | None = None,
@@ -175,8 +174,9 @@ def crystallize(
 
     Four settings are passed to `serve()` on every call (see its docstring): `canary_rate`
     (default 0.1; above 0, at most 1), `canary_rng` (default `random.random`; returns a number
-    from 0 up to, not including, 1), `min_window` and `min_rows` (default 20; whole numbers,
-    at least 1). A bad value raises ValueError before the function is decorated.
+    from 0 up to, not including, 1), `min_rows` (default 20) and `min_window` (default 1 for a
+    lookup built here on a route without `redact`, else 20), both whole numbers, at least 1. A bad
+    value raises ValueError before the function is decorated.
 
     `on_stage_change` is called once for each stage change a call commits, as in `serve()`: inline,
     so it should return quickly, and an Exception it raises is only logged.

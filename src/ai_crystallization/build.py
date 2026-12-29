@@ -1,7 +1,8 @@
 """BUILD stage: an exact-match candidate made from a route's recorded corpus.
 
-The candidate answers an input only when that input was recorded and every validated
-recording of it has the same output. Every other input raises CrystalMiss. No model is called.
+The candidate answers an input only when that input was recorded at least three times and every
+validated recording of it has the same output. Every other input raises CrystalMiss. No model is
+called.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import functools
 import logging
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from operator import itemgetter
@@ -51,6 +53,7 @@ _BEFORE_BUILT = frozenset({Stage.RECORDED, Stage.SCOUTED})
 _NOT_BUILDABLE = frozenset({Stage.RECORDED, Stage.RETIRED})
 _HAS_CANDIDATE = frozenset({Stage.BUILT, Stage.SHADOWING, Stage.SERVING})
 _SHADOWS_A_NEW_ONE = frozenset({Stage.SHADOWING, Stage.SERVING})
+_IDENTICAL_ANSWERS = 3  # how often an input's one output must be recorded to enter a lookup
 
 
 class ShadowEntryRefused(TransitionRefused):
@@ -70,7 +73,8 @@ class BuildResult:
     crystal: Crystal | None  # the registered copy; None when nothing was registered
     answered_inputs: int  # distinct recorded inputs the candidate answers
     conflicting_inputs: int  # distinct inputs recorded with more than one output
-    unusable_inputs: int  # consistent, but the output does not reload as it was recorded
+    # consistent, but recorded fewer than three times, or the output does not reload as recorded
+    unusable_inputs: int
 
 
 def _recorded_output(table: tuple[tuple[str, str], ...], input_json: str) -> str:
@@ -163,7 +167,8 @@ def _evidence(route: Route, store: StateStore) -> list[CorpusRow]:
 
 
 def _rows_of(route: Route, answers: Iterable[RecordedAnswer]) -> list[CorpusRow]:
-    """One row for each output that `answers` hold: at most two for each input."""
+    """For each answer, one row for `other_json`, and one per recording of `output_json` up to
+    _IDENTICAL_ANSWERS."""
     return [
         CorpusRow(
             ts="",
@@ -173,7 +178,10 @@ def _rows_of(route: Route, answers: Iterable[RecordedAnswer]) -> list[CorpusRow]
             validated=answer.validated,
         )
         for answer in answers
-        for output in (answer.other_json, answer.output_json)
+        for output in (
+            answer.other_json,
+            *[answer.output_json] * min(answer.times, _IDENTICAL_ANSWERS),
+        )
         if output is not None
     ]
 
@@ -181,17 +189,19 @@ def _rows_of(route: Route, answers: Iterable[RecordedAnswer]) -> list[CorpusRow]
 def _recent_evidence(route: Route, store: StateStore) -> list[CorpusRow]:
     """What a call reads in place of `_evidence`: the inputs recorded last, and those whose output
     changed last."""
-    rows = _rows_of(route, store.recent_conflicts(route.key) + store.recent_answers(route.key))
+    answers = store.recent_conflicts(route.key) + store.recent_answers(route.key)
+    # An input can be in both lists, and its recordings must count once.
+    rows = _rows_of(route, {answer.input_json: answer for answer in answers}.values())
     fits = evidence_filter(route, store)
     return rows if fits is None else [row for row in rows if fits(row)]
 
 
-def _recorded_outputs(route: Route, rows: Iterable[CorpusRow]) -> dict[str, set[str]]:
-    """The distinct outputs recorded for each validated input of the route."""
-    outputs: dict[str, set[str]] = {}
+def _recorded_outputs(route: Route, rows: Iterable[CorpusRow]) -> dict[str, Counter[str]]:
+    """How often each output was recorded, for each validated input of the route."""
+    outputs: dict[str, Counter[str]] = {}
     for row in rows:
         if row.validated and row.route_key == route.key:
-            outputs.setdefault(row.input_json, set()).add(row.output_json)
+            outputs.setdefault(row.input_json, Counter())[row.output_json] += 1
     return outputs
 
 
@@ -212,10 +222,10 @@ def corpus_totals(
         return CorpusTotals(total, repeated, conflicting)
     counts = []
     for answer in store.recent_answers(route.key, max(RECENT_INPUTS, min_rows)):
-        fitting = [row for row in _rows_of(route, [answer]) if row.validated and fits(row)]
+        rows = _rows_of(route, [answer])
+        fitting = {row.output_json for row in rows if row.validated and fits(row)}
         if len(fitting) == 1:
-            newest = fitting[0].output_json == answer.output_json
-            counts.append(answer.times if newest else 1)
+            counts.append(answer.times if answer.output_json in fitting else 1)
     return CorpusTotals(sum(counts), sum(times > 1 for times in counts), 0)
 
 
@@ -240,15 +250,16 @@ def _reproduces(result: ReplayResult, store: StateStore) -> bool:
     )
 
 
-def _lookup_table(route: Route, outputs: dict[str, set[str]]) -> tuple[tuple[str, str], ...]:
-    """The sorted (input, output) pairs of the inputs with one output that reloads as recorded."""
+def _lookup_table(route: Route, outputs: dict[str, Counter[str]]) -> tuple[tuple[str, str], ...]:
+    """The sorted (input, output) pairs of the inputs with one output, recorded at least three
+    times, that reloads as recorded."""
     return tuple(
         sorted(
             (key, output)
             for key, seen in outputs.items()
             if len(seen) == 1
-            for output in seen
-            if _reloads(output, route.output_schema)
+            for output, times in seen.items()
+            if times >= _IDENTICAL_ANSWERS and _reloads(output, route.output_schema)
         )
     )
 
@@ -536,7 +547,7 @@ def _register_lookup(
 
 def is_outgrown_lookup(route: Route, crystal: Crystal, store: StateStore, input_json: str) -> bool:
     """Could a rebuilt lookup answer `input_json`, which the lookup `crystal` declines? Then it is
-    recorded at least twice, always with one output that reloads as recorded. Outputs that
+    recorded at least three times, always with one output that reloads as recorded. Outputs that
     `evidence_filter` leaves out do not count.
 
     False while a newer model-written candidate is stored: a new lookup would get a higher version
@@ -546,7 +557,7 @@ def is_outgrown_lookup(route: Route, crystal: Crystal, store: StateStore, input_
     answer = store.recorded_answer(route.key, input_json)
     if (
         answer is None
-        or answer.times < 2
+        or answer.times < _IDENTICAL_ANSWERS
         or not _reloads(answer.output_json, route.output_schema)
         or (
             answer.other_json is not None

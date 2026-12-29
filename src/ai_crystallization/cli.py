@@ -41,7 +41,7 @@ from .report import (
     route_status,
     stage_text,
 )
-from .routes import Route
+from .routes import _REDACTED, Route
 from .scout import score_route
 from .state import STORE_FILE, StateStore, utc_text
 
@@ -51,9 +51,11 @@ _COMMANDS = {
     "report": "who answered each route's calls",
 }
 _ACTIONS = {
-    "build": "build a candidate from the recorded calls; a scouted route moves to built",
+    "build": "build a candidate from the inputs recorded with three identical answers and no "
+    "other; a scouted route moves to built",
     "promote": "move a route from shadowing to serving, if its candidate has a clean shadow window "
-    f"of at least {DEFAULT_MIN_WINDOW} matches",
+    "of at least 1 match for a table built from the record on a route that does not redact, and of "
+    f"at least {DEFAULT_MIN_WINDOW} matches for any other candidate or a route that redacts",
     "demote": "move a route from serving back to shadowing",
     "retire": "move a route from serving to retired, which is final",
 }
@@ -74,16 +76,20 @@ def _status(routes: Sequence[RouteStatus]) -> str:
 def _scout(state_path: Path, routes: Sequence[RouteStatus]) -> str:
     table = [("route", "verdict", "reason", "recorded calls", "determinism")]
     for route in routes:
-        score = score_route(read_corpus(route.route_key, state_path), route.route_key)
+        key = route.route_key
+        rows = list(read_corpus(key, state_path))
+        # Judged as `advance_route` does; the determinism is that of the whole record.
+        score = score_route(rows, key, one_answer=not key.endswith(_REDACTED))
+        whole = score_route(rows, key)
         # With too few rows the scout's 0.0 is a default, not a measurement.
-        measured = score.determinism is not None and score.reason != "corpus_thin"
+        measured = whole.determinism is not None and whole.reason != "corpus_thin"
         table.append(
             (
-                route.route_key,
+                key,
                 score.verdict,
                 score.reason or "-",
                 str(score.repetition),
-                f"{score.determinism:.1%}" if measured else UNKNOWN,
+                f"{whole.determinism:.1%}" if measured else UNKNOWN,
             )
         )
     unknown = [
@@ -125,7 +131,7 @@ def _build(state_path: Path, name: str) -> str:
     )
     if built.crystal is None:
         raise TransitionRefused(
-            f"cannot build {route.key!r}: no recorded input has one usable output"
+            f"cannot build {route.key!r}: no input was recorded three times with one usable output"
         )
     return (
         f"{route.key}: built candidate version {built.crystal.version}, "

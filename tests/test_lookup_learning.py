@@ -31,9 +31,10 @@ ROUTE = Route("greet", GreetIn, GreetOut, "Return a greeting.")
 class App:
     """One process that serves 'greet'. Another App on the same root is another process."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, **settings) -> None:
+        self.root = root
         self.state_path = root / "state.db"
-        self.settings = {"canary_rng": lambda: 0.99, "min_window": 3, "min_rows": 4}
+        self.settings = {"canary_rng": lambda: 0.99, "min_window": 3, "min_rows": 4} | settings
         self.crystals = CrystalRegistry()
         self.replies: dict[str, str] = {}
         self.model_calls = 0
@@ -106,8 +107,8 @@ class App:
 class DecoratedApp(App):
     """The same route through @crystallize."""
 
-    def __init__(self, root: Path) -> None:
-        super().__init__(root)
+    def __init__(self, root: Path, **settings) -> None:
+        super().__init__(root, **settings)
 
         @crystallize(crystals=self.crystals, root=root, name="greet", **self.settings)
         def greet(name: str) -> str:
@@ -121,8 +122,10 @@ ALL = ["Amir", "Bea", "Cleo"]
 
 
 def _shadowing(app: App) -> App:
-    """Version 1 is built from four recorded calls."""
-    assert app.calls("Amir", "Bea", "Cleo", "Bea") == 4
+    """Version 1 is built from three identical answers for each name."""
+    recorder = type(app)(app.root, auto_advance=False)
+    assert recorder.calls(*ALL, *ALL, "Amir", "Bea") == 8
+    assert app.calls("Cleo") == 1
     assert (app.state().stage, app.answers()) == ("shadowing", [ALL])
     return app
 
@@ -149,14 +152,14 @@ def _version_2_takes_over(app: App) -> None:
 @both_apps
 def test_serving_route_learns_a_repeated_input(tmp_path, app_type):
     app = _serving(app_type(tmp_path))
-    assert app.calls("Dara", "Dara") == 2
+    assert app.calls("Dara", "Dara", "Dara") == 3
     _version_2_takes_over(app)
 
 
 @both_apps
 def test_input_first_seen_in_shadow_is_learned_once_the_route_serves(tmp_path, app_type):
     app = _shadowing(app_type(tmp_path))
-    app.calls("Dara", *ALL)
+    app.calls("Dara", "Dara", *ALL)
     assert (app.promoted(), len(app.stored())) == (1, 1)
     app.calls("Dara")
     _version_2_takes_over(app)
@@ -171,7 +174,7 @@ def test_each_declined_call_adds_one_corpus_row(tmp_path, app_type):
     assert app.recorded("Dara") == 2
     app.calls(*ALL)
     assert app.promoted() == 1
-    assert [app.recorded(name) for name in ALL] == [1, 2, 1]
+    assert [app.recorded(name) for name in ALL] == [3, 3, 3]
     for rows in (3, 4, 5, 6):  # version 2 is built by the first and shadowed by the others
         app.calls("Dara")
         assert app.recorded("Dara") == rows
@@ -184,8 +187,7 @@ def test_each_declined_call_adds_one_corpus_row(tmp_path, app_type):
 def test_a_steady_input_among_new_ones_reaches_serving(tmp_path, gap, rebuilt):
     app = _shadowing(App(tmp_path))
     for turn in range(12):
-        for new in range(gap // 2):
-            app.calls(*[f"new {turn} {new}"] * 2)
+        app.calls(*[f"new {turn} {n // 3}" for n in range(gap)])
         app.calls("Amir")
         if app.promoted() is not None:
             break
@@ -222,9 +224,9 @@ def test_input_with_disagreeing_answers_stays_with_the_model(tmp_path):
     app = _serving(App(tmp_path))
     app.calls("Dara")
     app.replies["Dara"] = "changed"
-    app.calls("Dara", "Dara")
+    app.calls("Dara", "Dara", "Dara")
     assert len(app.stored()) == 1
-    app.calls("Eve", "Eve")
+    app.calls("Eve", "Eve", "Eve")
     assert app.answers()[1:] == [[*ALL, "Eve"]]
     app.calls("Eve", "Eve", "Eve")
     assert app.promoted() == 2
@@ -246,7 +248,7 @@ def test_refused_write_costs_neither_the_answer_nor_the_crystal(tmp_path, start,
     assert app.recorded("Dara") == (0 if table == "corpus" else 4)
 
     app.sql("DROP TRIGGER refuse")
-    app.calls("Dara", "Dara")
+    app.calls("Dara", "Dara", "Dara")
     assert app.answers()[1:] == [[*ALL, "Dara"]]
 
 
@@ -255,6 +257,17 @@ def test_inputs_seen_once_cause_no_rebuild(tmp_path, start):
     app = start(App(tmp_path))
     app.calls(*(f"new {i}" for i in range(8)))
     assert len(app.stored()) == 1
+
+
+@both_apps
+def test_input_recorded_twice_stays_out_of_a_rebuilt_table(tmp_path, app_type):
+    app = _serving(app_type(tmp_path))
+    assert app.calls("Eve", "Eve", "Finn", "Dara", "Dara") == 5
+    assert len(app.stored()) == 1
+    app.calls("Dara")
+    _version_2_takes_over(app)
+    assert app.calls("Finn", "Eve") == 2  # the third recording of Eve builds version 3
+    assert app.answers()[2:] == [[*ALL, "Dara", "Eve"]]
 
 
 def test_waiting_model_written_candidate_is_not_displaced(tmp_path):
@@ -275,7 +288,7 @@ def test_waiting_model_written_candidate_is_not_displaced(tmp_path):
 def test_two_processes_share_one_rebuild(tmp_path):
     app, other = _serving(App(tmp_path)), App(tmp_path)
     assert other.calls(*ALL) == 0
-    app.calls("Dara", "Dara")
+    app.calls("Dara", "Dara", "Dara")
     assert other.crystals.get("greet").version == 1
     other.calls("Dara")
     assert [a.crystals.get("greet").version for a in (app, other)] == [2, 2]

@@ -137,16 +137,14 @@ def test_damaged_answer_is_rebuilt_and_serves_after_a_new_window(tmp_path, app_t
     assert app.stage() == "shadowing"
     assert app.state().promoted_candidate is None
     assert [(row.version, row.identity) for row in app.stored()] == [(1, promoted), (2, promoted)]
-    app.repeat(19)
-    assert app.stage() == "shadowing"
     app.repeat(1)
     assert app.stage() == "serving"
-    assert app.model_calls == 21
+    assert app.model_calls == 2
 
     app.reply = "changed"
     assert app.call() == "hello"
     assert app.last_source() == "crystal"
-    assert app.model_calls == 21
+    assert app.model_calls == 2
 
 
 def test_unparseable_record_recovers(tmp_path):
@@ -164,7 +162,7 @@ def test_identity_from_another_python_or_library_version_recovers(tmp_path, monk
         patch.setattr(crystal_module, "candidate_identity", lambda impl: f"{real(impl)}0")
         old = _serving(tmp_path).state().promoted_candidate
     app = App(tmp_path)
-    app.repeat(20)
+    app.repeat(1)
     assert app.demotions() == [DEMOTION]
     assert app.stage() == "shadowing"
     app.repeat(1)
@@ -184,10 +182,10 @@ def test_changed_output_schema_recovers_from_new_recordings_only(tmp_path, caplo
     assert app.stored()[-1].table == (('{"name":"Amir"}', '{"greeting":"hello","mood":"fine"}'),)
 
     app = App(tmp_path, MoodyOut)
-    app.repeat(20)
+    app.repeat(1)
     assert app.stage() == "serving"
     app.repeat(1)
-    assert app.model_calls == 20
+    assert app.model_calls == 1
     assert app.demotions() == [DEMOTION]
     assert "two answers" not in caplog.text  # the older schema's outputs are no second answer
 
@@ -208,11 +206,10 @@ def test_recovery_continues_after_a_restart(tmp_path):
     _serving(tmp_path)
     app = App(tmp_path)
     app.damage("hello", "jello")
-    app.repeat(6)
+    app.repeat(1)
+    assert app.stage() == "shadowing"
 
     app = App(tmp_path)
-    app.repeat(14)
-    assert app.stage() == "shadowing"
     app.repeat(1)
     assert app.stage() == "serving"
     assert app.demotions() == [DEMOTION]
@@ -267,6 +264,6 @@ def test_demotion_is_all_or_nothing_and_made_once(tmp_path, monkeypatch):
     assert app.demotions() == [DEMOTION]
     assert (app.stage(), app.state().promoted_candidate) == ("recorded", None)
     assert app.state().spent_evidence == {
-        promoted: {"total": 20, "matches": 20, "misses": 0},
+        promoted: {"total": 1, "matches": 1, "misses": 0},
         "m.f@other": {"total": 1, "matches": 0, "misses": 1},
     }

@@ -45,15 +45,15 @@ ECHO = Route(key="echo", input_schema=Text, output_schema=Text, instructions="Ec
 
 def _run(root: Path) -> None:
     """Take one route through `serve()` and one through `@crystallize`, both on the store of
-    `root`: 2 recorded calls, 1 shadowed, then 1 crystal answer (canary match) and 1 miss."""
-    settings = {"min_rows": 2, "min_window": 1, "canary_rng": lambda: 0.0}
+    `root`: 3 recorded calls, 1 shadowed, then 1 crystal answer (canary match) and 1 miss."""
+    settings = {"min_rows": 3, "min_window": 1, "canary_rng": lambda: 0.0}
     served, decorated = CrystalRegistry(), CrystalRegistry()
 
     @crystallize(crystals=decorated, root=root, name="shout", **settings)
     def shout(text: str) -> str:
         return text.upper()
 
-    for text in ("a", "a", "a", "a", "b"):
+    for text in ("a", "a", "a", "a", "a", "b"):
         answer = serve(
             ECHO,
             Text(text=text),
@@ -96,7 +96,7 @@ def test_serve_and_the_decorator_keep_every_record_in_one_store(tmp_path):
     for key in ("echo", "shout"):
         assert store.get_route(key).stage == "serving"
         assert len(store.read_candidates(key)) == 1
-        assert len(read_corpus(key, path)) == 3  # two recorded calls and the miss
+        assert len(read_corpus(key, path)) == 4  # three recorded calls and the miss
         assert [r.outcome for r in read_ledger(path, route_key=key)] == ["match"]
         assert [r.outcome for r in read_ledger(path, "serving", route_key=key)] == [
             "canary_match",
@@ -105,7 +105,7 @@ def test_serve_and_the_decorator_keep_every_record_in_one_store(tmp_path):
     assert Counter((r.route_key, r.source) for r in read_calls(path)) == {
         (key, source): count
         for key in ("echo", "shout")
-        for source, count in (("model", 4), ("crystal", 1))
+        for source, count in (("model", 5), ("crystal", 1))
     }
 
     # SQLite's companion files may be gone after a clean close, so they are allowed, not required.

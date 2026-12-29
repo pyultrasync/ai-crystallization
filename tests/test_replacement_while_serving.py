@@ -80,7 +80,7 @@ class App:
     def __init__(self, root: Path, **settings) -> None:
         self.root = root
         self.shadow = root / "state.db"
-        self.settings = {"canary_rng": lambda: 0.99, "min_window": 3, "min_rows": 2} | settings
+        self.settings = {"canary_rng": lambda: 0.99, "min_window": 3, "min_rows": 3} | settings
         self.crystals = CrystalRegistry()
         self.prefix = "hello"
         self.live_calls = 0
@@ -142,14 +142,15 @@ class DecoratedApp(App):
 
 def _serving(app: App) -> str:
     """Calls alone promote the built version 1, which answers only Amir. Returns its identity."""
-    assert [app.answered_live("Amir") for _ in range(5)] == [True] * 5
+    assert [app.answered_live("Amir") for _ in range(6)] == [True] * 6
     assert app.state().stage == "serving"
     return app.promoted()
 
 
 def _build_replacement(app: App) -> str:
     """Version 2, which also answers Bea. Returns its identity."""
-    assert app.answered_live("Bea")
+    recorder = App(app.root, auto_advance=False)
+    assert [recorder.answered_live("Bea") for _ in range(3)] == [True] * 3
     crystal = build_candidate(
         ROUTE, state_path=app.root / "state.db", crystals=app.crystals
     ).crystal

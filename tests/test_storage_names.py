@@ -81,7 +81,8 @@ def test_hostile_name_is_served_built_and_generated_inside_the_store(tmp_path):
     name = path_component(HOSTILE)
     recorded = {"state.db"}
 
-    assert [app.serve(n, auto_advance=False) for n in range(1, 6)] == [2, 4, 6, 8, 10]
+    numbers = [*range(1, 6)] * 3
+    assert [app.serve(n, auto_advance=False) for n in numbers] == [2, 4, 6, 8, 10] * 3
     app.set_stage(Stage.SCOUTED)
     assert app.files() == recorded
 
@@ -99,9 +100,9 @@ def test_hostile_name_is_served_built_and_generated_inside_the_store(tmp_path):
     assert app.files() == recorded | {f"state-generated/{name}/0001-registered.py"}
 
     rows = read_corpus(HOSTILE, app.root / "state.db")
-    assert [row.route_key for row in rows] == [HOSTILE] * 5
+    assert [row.route_key for row in rows] == [HOSTILE] * 15
     [row] = app.report()
-    assert (row.route_key, row.model_calls) == (HOSTILE, 5)
+    assert (row.route_key, row.model_calls) == (HOSTILE, 15)
     text = render_report([row])
     assert HOSTILE in text and name not in text
 

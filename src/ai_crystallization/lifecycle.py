@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path
 
 from .announcements import StageCause
+from .routes import _REDACTED
 from .state import HistoryRow, StateStore
 
 
@@ -37,6 +38,7 @@ _BACKWARD = frozenset({Stage.SHADOWING, Stage.RECORDED})
 
 
 DEFAULT_MIN_WINDOW = 20
+_LOOKUP_CODE = f"{__package__}.build._recorded_output"  # names every lookup built from the record
 
 # Every other outcome, an unrecognised one included, blocks promotion.
 _NON_BLOCKING_OUTCOMES = frozenset({"match", "miss", "canary_match"})
@@ -114,6 +116,15 @@ def _window(store: StateStore, route_key: str, candidate: str | None) -> ShadowW
         candidate=candidate,
         failures=counts.get("candidate_failure", 0),
     )
+
+
+def matches_needed(route_key: str, candidate: str | None, min_window: int | None) -> int:
+    """`min_window` if the caller set one. Otherwise 1 for a lookup built from the record on a route
+    that does not redact, and DEFAULT_MIN_WINDOW for anything else."""
+    if min_window is not None:
+        return min_window
+    is_lookup = (candidate or "").partition("@")[0] == _LOOKUP_CODE
+    return 1 if is_lookup and not route_key.endswith(_REDACTED) else DEFAULT_MIN_WINDOW
 
 
 def advance(
@@ -196,7 +207,7 @@ def advance_persisted(
     ts: str = "",
     evidence: str | None = None,
     window: ShadowWindow | None = None,
-    min_window: int = DEFAULT_MIN_WINDOW,
+    min_window: int | None = None,
     cause: StageCause = StageCause.ADVANCEMENT,
 ) -> Stage:
     """`advance`, then persist the new stage and a history row, in one transaction.
@@ -213,10 +224,14 @@ def advance_persisted(
     `replace_persisted` does both in one transaction; automatic advancement uses it.
 
     Rows that already promoted a candidate cannot promote it again after a demotion. Pass the
-    whole `shadow_window`; the used rows are subtracted here, so the ledger must only grow."""
+    whole `shadow_window`; the used rows are subtracted here, so the ledger must only grow.
+
+    Without a `min_window`, a lookup built from the record needs one match on a route that does not
+    redact, and any other candidate, or any candidate of a redacting route, needs 20."""
+    needed = matches_needed(route, None if window is None else window.candidate, min_window)
     if window is None or not store.path.exists():
         # What this refuses is refused below too; here it does not create the file.
-        advance(stage, window=window, min_window=min_window)
+        advance(stage, window=window, min_window=needed)
     with store.transaction():
         if not store.still_in(route, stage.value):
             raise TransitionLost(route, stage)
@@ -229,7 +244,7 @@ def advance_persisted(
         if stage is Stage.SHADOWING and window is not None:
             judged = _fresh_evidence(store, route, window)
         if window is None or judged is not None:
-            next_stage = advance(stage, window=judged, min_window=min_window)
+            next_stage = advance(stage, window=judged, min_window=needed)
             _persist_move(store, route, stage, next_stage, ts, evidence, cause)
             if next_stage is Stage.SERVING and window is not None:
                 store.set_promoted_candidate(route, window.candidate)
@@ -276,12 +291,13 @@ def replace_persisted(
     window: ShadowWindow,
     ts: str = "",
     evidence: str | None = None,
-    min_window: int = DEFAULT_MIN_WINDOW,
+    min_window: int | None = None,
 ) -> Stage:
     """Promote the replacement that `window` belongs to on a SERVING route, in one transaction:
     `demote_persisted`, then `advance_persisted`, so no reader sees the route without a promoted
     candidate. The window is judged as in `advance_persisted`; if it is refused, `promoted` stays
     promoted. TransitionLost is raised if the route no longer serves `promoted`."""
+    needed = matches_needed(route, window.candidate, min_window)
     with store.transaction():
         state = store.get_route(route)
         if (
@@ -292,7 +308,7 @@ def replace_persisted(
             raise TransitionLost(route, Stage.SERVING)
         judged = _fresh_evidence(store, route, window)
         if judged is not None:
-            advance(Stage.SHADOWING, window=judged, min_window=min_window)
+            advance(Stage.SHADOWING, window=judged, min_window=needed)
             demote_persisted(
                 store,
                 route,
