@@ -146,16 +146,17 @@ def test_the_decorated_function_keeps_its_form(tmp_path):
     assert awaited.call("a") == blocking.call("a") == "A"
 
 
-def test_recording_is_equal_up_to_the_automatic_move_to_shadowing(tmp_path):
+def test_recording_is_equal_up_to_the_automatic_move_to_serving(tmp_path):
     blocking, awaited = _twins(tmp_path, min_rows=4)
     for text in ("a", "b", "a"):
         assert awaited.call(text) == blocking.call(text) == text.upper()
         assert awaited.recorded() == blocking.recorded()
         assert awaited.stage() != Stage.SHADOWING.value
-    for text in ("b", "a"):  # the fourth row is enough, and the next call is compared
-        assert awaited.call(text) == blocking.call(text) == text.upper()
+    # The fourth row is enough, and the next call is compared.
+    for stage in (Stage.SHADOWING, Stage.SERVING):
+        assert awaited.call("a") == blocking.call("a") == "A"
         assert awaited.recorded() == blocking.recorded()
-        assert awaited.stage() == Stage.SHADOWING.value
+        assert awaited.stage() == stage.value
     recorded = awaited.recorded()
     assert len(recorded["corpus"]) == 4
     assert [row["outcome"] for row in recorded["shadow"]] == ["match"]

@@ -134,14 +134,12 @@ def test_repeated_calls_alone_take_a_route_to_serving(app_type, tmp_path):
     assert app.moves() == []
     app.call()
     assert app.moves() == TO_SHADOWING
-    app.repeat(19)
-    assert app.moves() == TO_SHADOWING
     app.call()
     assert app.moves() == TO_SERVING
 
     app.prefix = "live"
     assert app.call("Amir") == "hello Amir"
-    assert app.live_calls == 40
+    assert app.live_calls == 21
     assert app.call("Zed") == "live Zed"
 
     history = app.history()
@@ -150,7 +148,7 @@ def test_repeated_calls_alone_take_a_route_to_serving(app_type, tmp_path):
         "scout accepted: 20 rows",
         "lookup candidate version 1 answers 1 recorded inputs",
         "offline check passed",
-        "20 matches, 0 diffs",
+        "1 matches, 0 diffs",
     ]
     for row, text in zip(history, expected, strict=True):
         assert text in row.evidence
@@ -168,6 +166,18 @@ def test_registered_candidate_is_shadowed_without_the_scout(app_type, tmp_path):
     assert app.candidate.__qualname__ in app.history()[0].evidence.split(".")
     assert [row.outcome for row in read_ledger(tmp_path / "state.db")] == ["match", "match"]
     assert app.stored_versions() == []
+
+
+@both
+def test_registered_candidate_needs_twenty_matches_by_default(app_type, tmp_path):
+    app = app_type(tmp_path)
+    app.register_by_hand()
+    app.call()
+    assert app.moves() == HAND_TO_SHADOWING
+    app.repeat(19)
+    assert app.moves() == HAND_TO_SHADOWING
+    app.call()
+    assert app.moves() == [*HAND_TO_SHADOWING, ("shadowing", "serving")]
 
 
 def test_window_with_a_diff_is_not_promoted(tmp_path):
@@ -236,13 +246,14 @@ def test_failing_step_keeps_the_answer_and_the_stage_and_is_tried_again(
 
 @both
 def test_advancement_continues_after_a_restart(app_type, tmp_path):
-    app_type(tmp_path).repeat(30)
+    app_type(tmp_path).repeat(20)
     restarted = app_type(tmp_path)
-    restarted.repeat(10)
+    assert restarted.moves() == TO_SHADOWING
+    restarted.repeat(1)
     assert restarted.moves() == TO_SERVING
 
     assert restarted.call() == "hello Amir"
-    assert restarted.live_calls == 10
+    assert restarted.live_calls == 1
     assert restarted.stored_versions() == [1]
 
 

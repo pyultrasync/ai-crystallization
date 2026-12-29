@@ -12,12 +12,15 @@ itself after enough matches. A sample of its answers is still checked against th
 
 ## Use it when
 
+It is meant for jobs where each input has one right answer that code can work out from the input itself, such as putting a date, an amount or a reference number into a fixed format. So far we have shown this only on a small set of dates. Labelling and routing jobs are a poor fit: in our tests the model often did not give the same answer twice, and where it did, the rules it wrote still differed from it too often to take over, so most calls stayed with your function or with the table of answers it had already given.
+
 - The project is Python 3.12 or later and has a function that calls a model for a typed answer:
   pick a category, normalise a date, pull fields out of a form.
 - The same input should get the same answer, and at least one of these holds. Tell the user
   which one you expect:
   - **Inputs repeat**, value for value. The library then builds a lookup table by itself. It
-    answers inputs it has already seen with one answer, and no others.
+    answers inputs with at least three identical recorded answers and no different one, and no
+    others.
   - **A plain rule or function could give the answer**, as with a date format, though inputs
     seldom repeat. Then nothing takes over by itself. It needs a candidate: one the user writes
     (README "Bring your own candidate"), or one from the model-writing command, which calls a
@@ -149,17 +152,19 @@ ai-crystallization scout --state path/to/root
 - To be told of each change, pass `on_stage_change=` a function. It gets a `StageChange` with
   `route_key`, `from_stage`, `to_stage` and `cause`. The logger `ai_crystallization.announcements`
   logs the same.
-- What to expect with the defaults. With the lookup table the library builds: the function
-  answers until 20 calls are recorded, one input has repeated and no repeated input has two
-  different answers, then until the table has 20 matching comparisons. With a candidate the
-  user registered: comparing starts at the next call,
-  with no wait for 20 recorded calls or a repeat, and it answers after 20 matching comparisons.
-  With no repeats and no candidate the route stays `recorded`, and `scout` prints
-  `no_repeated_inputs`. With a repeated input that has two different answers and no candidate
-  the route also stays `recorded`, and `scout` prints `determinism_below_threshold` once 20
-  calls are recorded. Once a candidate answers, it answers the inputs it covers, about one
-  answer in ten is compared with the function, and one disagreement sends the route back to
-  `shadowing`.
+- What to expect with the defaults. With the lookup table the library builds: the function answers
+  until 20 calls are recorded and one input has three identical answers, then until the table has
+  one matching comparison, or 20 with `redact`. Calls of an input with two different answers do not
+  count towards the 20 recorded calls. With `redact` they count, but one such input blocks the first
+  table. With a candidate the user registered: comparing starts at the next call, with no wait for
+  20 recorded calls or a repeat, and it answers after 20 matching comparisons. With no repeats and
+  no candidate the route stays `recorded`, and `scout` prints `no_repeated_inputs` once 20 calls are
+  recorded. With `redact`, a repeated input that has two different answers and no candidate, the
+  route also stays `recorded`, and `scout` prints `determinism_below_threshold` once 20 calls are
+  recorded. Without `redact`, `scout` leaves the calls of such inputs out of its verdict and its
+  count, so it may print `corpus_thin` for longer; its determinism is that of the whole record. Once
+  a candidate answers, it answers the inputs it covers, about one answer in ten is compared with the
+  function, and one disagreement sends the route back to `shadowing`.
 - A route that redaction holds with the function from its earliest answer is named by no output.
   `status` keeps its stage, `report` shows model calls rising and no new crystal calls, and
   `scout` stops counting recorded calls, so its `corpus_thin` may never clear. A route that was
@@ -175,12 +180,12 @@ ai-crystallization scout --state path/to/root
   inside it has already been returned to the caller.
 - A candidate is tied to its compiled code. After a change of Python version, the function
   answers again until the candidate has a new window of matches.
-- An input recorded with two different answers stays with the function for good. Before the
-  first lookup table is built, one such input keeps the whole route with the function.
+- An input recorded with two different answers stays with the function for good. With `redact`,
+  one such input keeps the whole route with the function until the first lookup table is built.
 - A candidate built from the record starts with the 200 inputs recorded last.
 - The command line does not know settings passed in code: `scout` and `promote` judge with the
   defaults.
-- Version 0.1.1. The API will change before 1.0.
+- Version 0.2.0. The API will change before 1.0.
 
 ## Undo
 

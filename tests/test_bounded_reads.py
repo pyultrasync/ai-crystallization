@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Iterable
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -55,8 +56,9 @@ def _said(greeting: str) -> str:
 class App:
     """One process that serves 'greet'. Another App on the same root is a restart."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, route: Route = ROUTE) -> None:
         root.mkdir(exist_ok=True)
+        self.route = route
         self.path = root / "state.db"
         self.crystals = CrystalRegistry()
         self.model_calls = 0
@@ -69,7 +71,7 @@ class App:
         """Did the crystal answer?"""
         before = self.model_calls
         answer = serve(
-            ROUTE,
+            self.route,
             GreetIn(name=name),
             state_path=self.path,
             crystals=self.crystals,
@@ -84,24 +86,24 @@ class App:
     def state(self):
         store = StateStore(self.path)
         store.load()
-        return store.get_route("greet")
+        return store.get_route(self.route.key)
 
     def stage(self) -> str | None:
         state = self.state()
         return None if state is None else state.stage
 
     def stored(self) -> list[StoredCandidate]:
-        return StateStore(self.path).read_candidates("greet")
+        return StateStore(self.path).read_candidates(self.route.key)
 
     def record(self, rows: Iterable[tuple[str, str]], shadow: Iterable[tuple] = ()) -> None:
         """Add corpus rows (name, greeting) and shadow rows (outcome, candidate)."""
         store = StateStore(self.path)
         with store.transaction():
             for name, greeting in rows:
-                store.append_corpus("greet", TS, _given(name), _said(greeting), True)
+                store.append_corpus(self.route.key, TS, _given(name), _said(greeting), True)
             for outcome, candidate in shadow:
                 fields = (outcome, "[]", None, None, candidate, None, None, None)
-                store.append_ledger("shadow", "greet", TS, *fields)
+                store.append_ledger("shadow", self.route.key, TS, *fields)
 
     def sql(self, *statements: str) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -149,33 +151,51 @@ def _once(n: int) -> list[tuple[str, str]]:
     return [(f"old {i}", "hello") for i in reversed(range(n))]
 
 
-def _serving(root: Path) -> App:
+def _shadowing(root: Path) -> App:
+    """The call builds version 1, from three identical answers for each name."""
     app = App(root)
-    for name in ("Amir", "Bea", "Cleo", "Bea", "Amir", "Bea", "Cleo"):
+    app.record([(name, "hello") for name in ("Amir", "Bea", "Cleo", "Amir", "Bea", "Cleo")])
+    app.record([("Amir", "hello"), ("Bea", "hello")])
+    assert not app.call("Cleo")
+    assert app.stage() == "shadowing"
+    return app
+
+
+def _serving(root: Path) -> App:
+    app = _shadowing(root)
+    for name in ("Amir", "Bea", "Cleo"):
         assert not app.call(name)
     assert app.stage() == "serving"
     return app
 
 
-def test_unpromoted_route_reads_the_same_for_any_history(tmp_path, metered):
+@pytest.mark.parametrize(
+    ("route", "stage", "most"),
+    [
+        (ROUTE, "scouted", MAX_ROWS_PER_CALL),  # accepted, so each call tries to build
+        (replace(ROUTE, redact=lambda value: value), None, ROWS_PER_CALL),  # the scout refuses it
+    ],
+    ids=["plain", "redacting"],
+)
+def test_unpromoted_route_reads_the_same_for_any_history(tmp_path, metered, route, stage, most):
     names = ["new 0", "new 1", "new 1", *(f"new {i}" for i in range(2, 9)), "old 0", "old 1"]
     seen = {}
     for n in (SHORT, LONG):
-        app = App(tmp_path / str(n))
+        app = App(tmp_path / str(n), route)
         app.record(
             _once(n) + [(f"old {i}", "changed") for i in reversed(range(0, n, 2))],
             [("miss", None)] * n,
         )
-        app = App(tmp_path / str(n))
+        app = App(tmp_path / str(n), route)
         seen[n] = [metered(app, name) for name in names]
-        assert (app.stage(), app.stored(), app.model_calls) == (None, [], len(names))
+        assert (app.stage(), app.stored(), app.model_calls) == (stage, [], len(names))
     assert seen[SHORT] == seen[LONG]
-    assert max(rows for _, rows, _ in seen[LONG]) <= ROWS_PER_CALL
+    assert max(rows for _, rows, _ in seen[LONG]) <= most
 
 
 def test_serving_route_reads_the_same_for_any_history(tmp_path, metered):
     names = ["Amir", "Bea", "new 0", "new 1", "new 2", "Cleo", "Amir"]  # covered and new
-    names += ["Dara"] * 5 + ["Eve", "Eve", "Amir", "Eve", "Eve", "Eve"]  # learned, one by one
+    names += ["Dara"] * 6 + ["Eve", "Eve", "Amir", *["Eve"] * 4]  # learned, one by one
     names += ["Dara", "Eve", "Bea", "new 3", "new 4"]
     identities = {}
     seen = {}
@@ -205,7 +225,7 @@ def test_serving_route_reads_the_same_for_any_history(tmp_path, metered):
 
 
 def test_first_lookup_covers_the_recent_inputs_and_learns_older_ones(tmp_path, metered):
-    App(tmp_path).record(_once(LONG))
+    App(tmp_path).record(_once(LONG) * 3)
     app = App(tmp_path)
     newest, oldest = "old 0", f"old {LONG - 1}"
     _, rows, _ = metered(app, newest)
@@ -224,10 +244,7 @@ def test_first_lookup_covers_the_recent_inputs_and_learns_older_ones(tmp_path, m
 
 
 def test_lookup_that_declines_all_recent_inputs_is_not_refused(tmp_path, caplog):
-    app = App(tmp_path)
-    for name in ("Amir", "Bea", "Cleo", "Bea"):
-        app.call(name)
-    assert app.stage() == "shadowing"
+    app = _shadowing(tmp_path)
     app.record(_once(RECENT_INPUTS + 1))
     app = App(tmp_path)
     for name in ("Amir", "Bea", "Cleo"):

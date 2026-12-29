@@ -53,6 +53,13 @@ def test_rejects_when_only_some_repeated_inputs_agree(tmp_path):
     assert score.determinism == pytest.approx(1 / 3)
 
 
+def test_one_answer_leaves_out_the_inputs_with_two_outputs(tmp_path):
+    rows = _record(tmp_path, [(1, 2)] * 20 + [(2, 3), (2, 4)])
+    score = scout.score_route(rows, "r1", one_answer=True)
+    assert (score.verdict, score.repetition, score.determinism) == ("accepted", 20, 1.0)
+    assert scout.score_route(rows, "r1").verdict == "rejected"
+
+
 def test_unmeasured_without_repeated_inputs(tmp_path):
     rows = _record(tmp_path, [(i, i) for i in range(30)])
     score = scout.score_route(rows, "r1")

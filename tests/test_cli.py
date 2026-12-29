@@ -65,7 +65,7 @@ def announced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[StageChan
     def once(ticket: str) -> str:
         return ticket
 
-    for _ in range(11):
+    for _ in range(10):
         triage("a")
         triage("b")
     once("a")
@@ -146,12 +146,17 @@ def test_scout_prints_the_verdict_and_its_figures(tmp_path, announced, capsys):
     for i in range(10):
         recorder.append("mixed", '"a"', str(i), True)
         recorder.append("mixed", '"b"', "0", True)
+    for route in ("split", "split:redacted"):
+        for given, answer in [("a", "0"), ("a", "1"), *[("b", "0")] * 20]:
+            recorder.append(route, f'"{given}"', answer, True)
 
     lines = _output(capsys, "scout", "--state", str(tmp_path)).splitlines()
 
     assert [re.split(r" {2,}", line) for line in lines[1:]] == [
-        ["mixed", "rejected", "determinism_below_threshold", "20", "50.0%"],
+        ["mixed", "rejected", "corpus_thin", "10", "50.0%"],
         ["once", "rejected", "corpus_thin", "1", "unknown"],
+        ["split", "accepted", "-", "20", "50.0%"],
+        ["split:redacted", "rejected", "determinism_below_threshold", "22", "50.0%"],
         ["triage", "accepted", "-", "20", "100.0%"],
     ]
 
@@ -289,10 +294,10 @@ def labels(text: str) -> str:
 
 @pytest.fixture
 def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """The current folder: `cli_app.py`, and a store with two recorded calls of each route."""
+    """The current folder: `cli_app.py`, and a store with three recorded calls of each route."""
     (tmp_path / "cli_app.py").write_text(APP, encoding="utf-8")
     recorder = CorpusRecorder(tmp_path / "state.db")
-    for _ in range(2):
+    for _ in range(3):
         recorder.append("triage", '{"text":"a"}', '{"text":"A"}', True)
         recorder.append("labels", '{"text":"a"}', '{"result":"A"}', True)
     monkeypatch.chdir(tmp_path)
@@ -409,6 +414,55 @@ def test_refused_action_changes_nothing(folder, capsys, action, stage, outcomes,
     _assert_refused(folder, capsys, [action, _argument(action)], *reasons)
 
 
+def test_demote_hands_the_next_call_back_to_the_function(tmp_path, capsys):
+    asked = []
+
+    @crystallize(
+        crystals=CrystalRegistry(),
+        root=tmp_path,
+        name="triage",
+        min_rows=3,
+        canary_rng=lambda: 0.99,  # no background check
+    )
+    def triage(ticket: str) -> str:
+        asked.append(ticket)
+        return ticket.upper()
+
+    for _ in range(5):
+        triage("a")
+    assert asked == ["a"] * 4  # code answered the fifth call
+
+    moved = _output(capsys, "demote", "triage", "--state", str(tmp_path))
+    assert moved == "triage: serving -> shadowing\n"
+
+    assert triage("a") == "A"
+    assert asked == ["a"] * 5
+
+
+def test_promote_needs_one_match_for_a_table_and_twenty_when_redacting(folder, capsys):
+    _put(folder, Stage.SCOUTED)
+    _output(capsys, "build", "cli_app:ROUTE")
+    [table] = _stored(folder, "triage")[2]
+    for route in ("triage", "triage:redacted"):
+        _put(folder, Stage.SHADOWING, route=route)
+        row = ShadowRow(0.0, route, "match", [], candidate=table.identity)
+        append_row(folder / "state.db", row)
+
+    assert _output(capsys, "promote", "triage") == "triage: shadowing -> serving\n"
+    assert _stored(folder, "triage")[:2] == ("serving", table.identity)
+    _assert_refused(folder, capsys, ["promote", "triage:redacted"], "window 1 < min 20 matches")
+
+
+def test_the_help_of_promote_states_both_windows(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["promote", "--help"])
+
+    assert stopped.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "at least 1 match for a table built from the record" in text
+    assert "at least 20 matches for any other candidate or a route that redacts" in text
+
+
 @pytest.mark.parametrize("action", ACTIONS)
 @pytest.mark.parametrize("stage", ["polishing", ""])
 def test_action_refuses_a_stage_it_does_not_know(folder, capsys, action, stage):
@@ -426,7 +480,10 @@ def test_build_refuses_a_record_without_one_usable_output(folder, capsys):
     CorpusRecorder(folder / "state.db").append("triage", '{"text":"a"}', '{"text":"B"}', True)
 
     _assert_refused(
-        folder, capsys, ["build", "cli_app:ROUTE"], "no recorded input has one usable output"
+        folder,
+        capsys,
+        ["build", "cli_app:ROUTE"],
+        "no input was recorded three times with one usable output",
     )
 
 

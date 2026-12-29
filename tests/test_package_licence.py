@@ -6,9 +6,12 @@ nothing is downloaded."""
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
@@ -135,6 +138,37 @@ def test_both_packages_carry_the_project_metadata(built):
     assert set(metadata.get_all("Project-URL", [])) == LINKS
     assert metadata["Description-Content-Type"] == "text/markdown"
     assert metadata.get_payload(decode=True) == (ROOT / "README.md").read_bytes()
+
+
+def test_every_stated_version_is_the_released_one(built):
+    def read(path: str) -> str:
+        return (ROOT / path).read_text(encoding="utf-8")
+
+    skill = ".claude/skills/ai-crystallization"
+    [wheel] = built.glob("*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        [name] = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
+        wheel_metadata = BytesParser().parsebytes(archive.read(name))
+    sdist_metadata = BytesParser().parsebytes(_sdist_files(built)["PKG-INFO"])
+    stated = {
+        "pyproject.toml": [tomllib.loads(read("pyproject.toml"))["project"]["version"]],
+        "uv.lock": [
+            package["version"]
+            for package in tomllib.loads(read("uv.lock"))["package"]
+            if package["name"] == "ai-crystallization"
+        ],
+        "plugin.json": [json.loads(read(f"{skill}/.claude-plugin/plugin.json"))["version"]],
+        "README.md": re.findall(
+            r"^Version (\d+\.\d+\.\d+)\. The library is young", read("README.md"), flags=re.M
+        ),
+        "SKILL.md": re.findall(
+            r"^- Version (\d+\.\d+\.\d+)\. The API", read(f"{skill}/SKILL.md"), flags=re.M
+        ),
+        "CHANGELOG.md": re.findall(r"^## (.+)$", read("CHANGELOG.md"), flags=re.M)[:1],
+        "wheel": [wheel_metadata["Version"]],
+        "sdist": [sdist_metadata["Version"]],
+    }
+    assert stated == {place: ["0.2.0"] for place in stated}
 
 
 def test_the_source_distribution_holds_only_the_allowed_files(built):

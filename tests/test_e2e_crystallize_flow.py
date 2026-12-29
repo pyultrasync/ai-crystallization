@@ -117,36 +117,29 @@ def test_route_travels_the_whole_loop_on_evidence_alone(tmp_path):
     assert built.table == (('{"name":"Amir"}', '{"greeting":"hello"}'),)
     assert app.crystals.get(ROUTE.key).identity == built.identity
 
-    # Shadow: the model still answers, and nothing is promoted before the window is full.
-    for matches in range(1, 20):
-        assert app.call() == "hello"
-        assert app.last_source() == "model"
-        window = shadow_window(app.shadow, ROUTE.key)
-        assert (window.matches, window.total) == (matches, matches)
-        assert app.route_state().stage == "shadowing"
-
-    # Promote: the 20th match completes a clean window for this candidate.
+    # Shadow and promote: the model still answers, and one match is a full window for a lookup.
     assert app.call() == "hello"
+    assert app.last_source() == "model"
     window = shadow_window(app.shadow, ROUTE.key)
     assert window.clean
-    assert (window.matches, window.total, window.candidate) == (20, 20, built.identity)
+    assert (window.matches, window.total, window.candidate) == (1, 1, built.identity)
     assert app.route_state().stage == "serving"
     assert app.route_state().promoted_candidate == built.identity
     assert app.moves()[-1] == ("shadowing", "serving")
-    assert model.calls == 40
+    assert model.calls == 21
 
     # Serve: the model would now answer differently, but it is not asked.
     model.greeting = "changed"
     for _ in range(UNSAMPLED_CALLS):
         assert app.call() == "hello"
         assert app.last_source() == "crystal"
-    assert model.calls == 40
+    assert model.calls == 21
     assert app.route_state().stage == "serving"
 
     # Demote: the canary samples this call and sees the model disagree.
     assert app.call() == "hello"
     assert app.last_source() == "crystal"
-    assert model.calls == 41
+    assert model.calls == 22
     diff = read_ledger(app.shadow)[-1]
     assert (diff.outcome, diff.diff_fields, diff.candidate) == (
         "canary_diff",
@@ -163,7 +156,7 @@ def test_route_travels_the_whole_loop_on_evidence_alone(tmp_path):
     for further in range(1, 26):
         assert app.call() == "hello"
         assert app.last_source() == "model"
-        assert model.calls == 41 + further
+        assert model.calls == 22 + further
         assert read_ledger(app.shadow)[-1].outcome == "match"
         assert app.route_state().stage == "shadowing"
     model.greeting = "changed"

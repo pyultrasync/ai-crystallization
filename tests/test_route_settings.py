@@ -21,7 +21,7 @@ from ai_crystallization.state import StateStore
 
 pytestmark = pytest.mark.unit
 
-QUICK = {"min_rows": 2, "min_window": 1}  # serving on call 3
+QUICK = {"min_rows": 3, "min_window": 1}  # serving on call 4
 
 
 class EchoIn(BaseModel):
@@ -108,7 +108,7 @@ both = pytest.mark.parametrize("app_type", [ServeApp, DecoratedApp])
 
 def _serving(app: ServeApp) -> ServeApp:
     """Bring an app with QUICK settings to serving; no canary draw is used on the way."""
-    assert app.stages(3) == ["recorded", "shadowing", "serving"]
+    assert app.stages(4) == ["recorded", "recorded", "shadowing", "serving"]
     return app
 
 
@@ -146,11 +146,11 @@ def test_rate_of_one_checks_every_answer(app_type, tmp_path):
 
 
 @both
-@pytest.mark.parametrize("min_window", [3, 25])
+@pytest.mark.parametrize("min_window", [3, 20, 25])
 def test_min_window_sets_the_matches_needed_to_serve(app_type, min_window, tmp_path):
-    app = app_type(tmp_path, min_rows=2, min_window=min_window)
-    expected = ["recorded", *["shadowing"] * min_window, "serving"]
-    assert app.stages(min_window + 2) == expected
+    app = app_type(tmp_path, min_rows=3, min_window=min_window)
+    expected = ["recorded", "recorded", *["shadowing"] * min_window, "serving"]
+    assert app.stages(min_window + 3) == expected
 
 
 @both
@@ -160,20 +160,20 @@ def test_min_rows_sets_the_rows_needed_to_shadow(app_type, tmp_path):
 
 
 @both
-def test_default_minimums_are_twenty(app_type, tmp_path):
-    expected = ["recorded"] * 19 + ["shadowing"] * 20 + ["serving"]
-    assert app_type(tmp_path).stages(40) == expected
+def test_defaults_are_twenty_rows_and_one_match_for_a_lookup(app_type, tmp_path):
+    assert app_type(tmp_path).stages(21) == ["recorded"] * 19 + ["shadowing", "serving"]
 
 
 @both
 def test_two_routes_on_one_root_keep_their_own_settings(app_type, tmp_path):
     first = app_type(tmp_path, "first", canary_rate=1, canary_rng=lambda: 0.5, **QUICK)
     second = app_type(
-        tmp_path, "second", canary_rate=0.25, canary_rng=lambda: 0.5, min_rows=3, min_window=2
+        tmp_path, "second", canary_rate=0.25, canary_rng=lambda: 0.5, min_rows=4, min_window=2
     )
 
-    stages = [(*first.stages(1), *second.stages(1)) for _ in range(5)]
+    stages = [(*first.stages(1), *second.stages(1)) for _ in range(6)]
     assert stages == [
+        ("recorded", "recorded"),
         ("recorded", "recorded"),
         ("shadowing", "recorded"),
         ("serving", "shadowing"),
@@ -186,15 +186,15 @@ def test_two_routes_on_one_root_keep_their_own_settings(app_type, tmp_path):
 
 @both
 def test_window_of_the_current_call_governs_after_a_restart(app_type, tmp_path):
-    before = app_type(tmp_path, min_rows=2, min_window=9)
-    assert before.stages(5) == ["recorded"] + ["shadowing"] * 4
+    before = app_type(tmp_path, min_rows=3, min_window=9)
+    assert before.stages(6) == ["recorded"] * 2 + ["shadowing"] * 4
 
-    after = app_type(tmp_path, min_rows=2, min_window=4)
+    after = app_type(tmp_path, min_rows=3, min_window=4)
     assert after.stages(1) == ["serving"]
 
 
 NAN = float("nan")
-BAD_MINIMUMS = [0, -1, 2.0, 2.5, NAN, "2", None, True]
+BAD_MINIMUMS = [0, -1, 2.0, 2.5, NAN, "2", True]
 refused = pytest.mark.parametrize(
     ("setting", "value"),
     [
@@ -204,7 +204,7 @@ refused = pytest.mark.parametrize(
         ],
         ("canary_rng", 7),
         *[("min_window", value) for value in BAD_MINIMUMS],
-        *[("min_rows", value) for value in BAD_MINIMUMS],
+        *[("min_rows", value) for value in [*BAD_MINIMUMS, None]],
     ],
 )
 

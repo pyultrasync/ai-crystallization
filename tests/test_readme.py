@@ -253,7 +253,7 @@ def _relative(text: str) -> list[str]:
     """The addresses that work only next to the repository's files. A link to a heading of the
     same page (`#...`) is not one; an image has no such form."""
     links, images = _addresses(text)
-    return [a for a in links if not a.startswith(("https://", "#"))] + [
+    return [a for a in links if not a.startswith(("https://", "http://", "#"))] + [
         a for a in images if not a.startswith("https://")
     ]
 

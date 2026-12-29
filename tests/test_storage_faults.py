@@ -283,7 +283,8 @@ def test_unsaved_canary_demotion_is_logged(app, caplog, others):
 
 def test_explicit_build_that_cannot_be_stored_still_raises(tmp_path):
     app = App(tmp_path)
-    app.call()
+    for _ in range(3):
+        app.call()
     app.set_stage("scouted")
     app.refuse("candidates")
     with pytest.raises(sqlite3.IntegrityError, match="disk full"):

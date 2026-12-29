@@ -76,6 +76,7 @@ class App:
             crystals=self.crystals,
             model=self.model,
             canary_rng=lambda: 0.99,
+            min_window=20,
         ).greeting
 
     def store(self) -> StateStore:
@@ -110,7 +111,8 @@ class App:
 
     def build_replacement(self) -> Crystal:
         """Version 2, which also answers Bea and is not promoted."""
-        self.call("Bea")
+        for _ in range(3):
+            self.call("Bea")
         replacement = self.build()
         assert replacement.version == 2
         return replacement
@@ -132,7 +134,8 @@ class App:
 def app(tmp_path) -> App:
     """The route is SERVING and its built version 1, which answers Amir, is promoted."""
     app = App(tmp_path)
-    app.call()
+    for _ in range(3):
+        app.call()
     app.advance(Stage.RECORDED)
     app.build()
     app.advance(Stage.SCOUTED)
@@ -156,7 +159,8 @@ def test_serving_route_is_served_by_its_crystal_after_a_restart(app):
 def test_candidate_after_a_restart_gets_a_higher_version_and_no_evidence(app, by_hand):
     app.build_replacement()
     restarted = App(app.root)
-    restarted.call("Cleo")  # a miss, so it is recorded and the next build differs
+    for _ in range(3):
+        restarted.call("Cleo")  # a miss, so it is recorded and the next build differs
     if by_hand:
         new = restarted.crystals.register(Crystal(route_key="greet", impl=_by_hand))
     else:
@@ -262,7 +266,8 @@ def test_unreadable_candidate_table_leaves_the_route_on_the_model(app, caplog):
 
 def test_candidate_another_process_stores_is_loaded_by_the_next_call(tmp_path, monkeypatch):
     app = App(tmp_path)
-    app.call()
+    for _ in range(3):
+        app.call()
     app.advance(Stage.RECORDED)
     built = app.build()
     app.advance(Stage.SCOUTED)

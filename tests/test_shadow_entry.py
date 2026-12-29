@@ -104,8 +104,9 @@ class App:
 def app(tmp_path) -> App:
     """The route is BUILT; its candidate answers Amir and Bea with "hello"."""
     app = App(tmp_path)
-    app.call("Amir", "hello")
-    app.call("Bea", "hello")
+    for _ in range(3):
+        app.call("Amir", "hello")
+        app.call("Bea", "hello")
     app.set_stage(Stage.SCOUTED)
     app.build()
     app.set_stage(Stage.BUILT)
@@ -196,7 +197,7 @@ def test_unreadable_corpus_does_not_cost_the_caller_the_answer(app, caplog):
     app.edit_corpus("UPDATE corpus SET validated = 'Cleo'")
     app.set_stage(Stage.SHADOWING)
     assert app.call() == "live"
-    assert "2 unreadable rows skipped" in caplog.text
+    assert "6 unreadable rows skipped" in caplog.text
     assert "is not shadowed: empty_corpus" in caplog.text
     assert "Cleo" not in caplog.text  # the log names the rows, not their data
     assert [row.outcome for row in read_ledger(app.shadow)] == ["miss"]

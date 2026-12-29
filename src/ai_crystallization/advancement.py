@@ -1,9 +1,14 @@
 """Automatic advancement: after `serve` recorded a call, make the transitions its evidence supports.
 
 - RECORDED or SCOUTED, no candidate: if the scout accepts the route, its lookup candidate is
-  built and registered, and the route moves through SCOUTED and BUILT to SHADOWING.
+  built and registered, and the route moves through SCOUTED and BUILT to SHADOWING. The route
+  stays SCOUTED until one input has three identical answers. On a route that does not redact, the
+  inputs recorded with two answers are left out of what the scout judges; on a redacting route one
+  such input still blocks the first lookup.
 - RECORDED, SCOUTED or BUILT with a candidate: to SHADOWING, whatever the scout reports.
 - SHADOWING: to SERVING, when `advance_persisted` accepts the current candidate's window.
+  Without a `min_window`, a lookup on a route that does not redact needs one match, and every other
+  candidate 20.
 - SERVING with a promoted built candidate that could not be loaded: back to RECORDED, then on as
   above.
 - SERVING with a replacement as current candidate: the replacement is promoted in one stored
@@ -13,12 +18,12 @@
   more than one output, once the scout accepts the rows of the other inputs. The stage stays, and
   the new lookup needs its own window.
 - SHADOWING or SERVING, when the current candidate is a lookup built here that declined this call's
-  input, and that input is now recorded at least twice, always with one output: the lookup is
-  rebuilt with the inputs recorded since, if the scout accepts the record. If the current
+  input, and that input is now recorded at least three times, always with one output: the lookup
+  is rebuilt with the inputs recorded since, if the scout accepts the record. If the current
   candidate is the promoted one this happens at once, and the rebuilt lookup is a replacement as
-  above. A lookup still gathering its window is left alone until it declined `min_window` compared
-  calls in a row, times the number of versions since the promoted one; the growing limit lets one
-  of the rebuilt lookups complete its window.
+  above. A lookup still gathering its window is left alone until it declined as many compared
+  calls in a row as it needs matches, times the number of versions since the promoted one; the
+  growing limit lets one of the rebuilt lookups complete its window.
 - SERVING otherwise, RETIRED: nothing.
 
 Only calls the model answers add to a replacement's window. If the promoted candidate covers all
@@ -58,6 +63,7 @@ from .lifecycle import (
     TransitionRefused,
     advance_persisted,
     demote_unloadable,
+    matches_needed,
     misses_in_a_row,
     replace_persisted,
     shadow_window,
@@ -83,7 +89,7 @@ def advance_route(
     state_path: Path,
     crystals: CrystalRegistry,
     now: Callable[[], float],
-    min_window: int,
+    min_window: int | None,
     min_rows: int,
     on_stage_change: StageCallback | None = None,
     input_json: str | None = None,
@@ -128,7 +134,7 @@ def _to_shadowing(
 ) -> None:
     store.path.parent.mkdir(parents=True, exist_ok=True)
     if crystals.get(route.key) is None and stage is not Stage.BUILT:
-        totals = corpus_totals(route, store, min_rows=min_rows)
+        totals = corpus_totals(route, store, min_rows=min_rows, one_answer=route.redact is None)
         score = score_route(totals, route.key, min_rows=min_rows)
         if not score.accepted:
             return
@@ -171,7 +177,7 @@ def _replace_lookup(
     store: StateStore,
     stage: Stage,
     crystals: CrystalRegistry,
-    min_window: int,
+    min_window: int | None,
     min_rows: int,
     input_json: str | None,
 ) -> None:
@@ -198,18 +204,19 @@ def _may_complete(
     promoted: str | None,
     store: StateStore,
     crystals: CrystalRegistry,
-    min_window: int,
+    min_window: int | None,
 ) -> bool:
     """May the unpromoted lookup `crystal` still complete its window? Yes, until it declined
-    `min_window` compared calls in a row, times the number of versions since the promoted one. The
-    limit grows with each rebuild, so that a covered input that arrives rarely can still complete
-    the window of one of them.
+    as many compared calls in a row as it needs matches, times the number of versions since the
+    promoted one. The limit grows with each rebuild, so that a covered input that arrives rarely
+    can still complete the window of one of them.
 
     On a SERVING route a rebuild adds no model calls while the model's answers are stable. In
-    SHADOWING, giving up a stalled window forfeits fewer than `min_window` matches."""
+    SHADOWING, giving up a stalled window forfeits fewer matches than it needs."""
     serving = None if promoted is None else load_promoted(route, promoted, store, crystals)
     builds = crystal.version - (0 if serving is None else serving.version)
-    return misses_in_a_row(store.path, route.key, crystal.identity) < min_window * max(builds, 1)
+    needed = matches_needed(route.key, crystal.identity, min_window)
+    return misses_in_a_row(store.path, route.key, crystal.identity) < needed * max(builds, 1)
 
 
 def _to_serving(
@@ -218,7 +225,7 @@ def _to_serving(
     stage: Stage,
     crystals: CrystalRegistry,
     now: Callable[[], float],
-    min_window: int,
+    min_window: int | None,
 ) -> None:
     state = store.get_route(route.key)
     promoted = None if state is None else state.promoted_candidate

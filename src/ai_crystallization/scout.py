@@ -37,12 +37,17 @@ class CorpusTotals:
 
 
 def _totals(
-    rows: Iterable[CorpusRow], route_key: str, fits: Callable[[CorpusRow], bool] | None
+    rows: Iterable[CorpusRow],
+    route_key: str,
+    fits: Callable[[CorpusRow], bool] | None,
+    one_answer: bool,
 ) -> CorpusTotals:
     groups: dict[str, list[str]] = {}
     for row in rows:
         if row.route_key == route_key and row.validated and (fits is None or fits(row)):
             groups.setdefault(row.input_json, []).append(row.output_json)
+    if one_answer:
+        groups = {given: outs for given, outs in groups.items() if len(set(outs)) == 1}
     return CorpusTotals(
         rows=sum(map(len, groups.values())),
         repeated=sum(len(outs) > 1 for outs in groups.values()),
@@ -56,10 +61,12 @@ def score_route(
     *,
     min_rows: int = _MIN_ROWS_DEFAULT,
     fits: Callable[[CorpusRow], bool] | None = None,
+    one_answer: bool = False,
 ) -> FitnessScore:
     """Score the route's validated `rows` (see `read_corpus`); with `fits`, only the rows it accepts
-    are scored. Rows of another route are ignored. Totals counted before are scored as they are."""
-    totals = rows if isinstance(rows, CorpusTotals) else _totals(rows, route_key, fits)
+    are scored. Rows of another route are ignored. Totals counted before are scored as they are.
+    With `one_answer`, rows of inputs recorded with more than one output are left out."""
+    totals = rows if isinstance(rows, CorpusTotals) else _totals(rows, route_key, fits, one_answer)
     n = totals.rows
     if n < min_rows:
         return FitnessScore(

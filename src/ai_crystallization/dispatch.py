@@ -104,7 +104,7 @@ from .canary import DEFAULT_CANARY_RATE, canary_compare, run_in_background
 from .conformance import conforms
 from .corpus import CorpusRecorder
 from .crystal import Crystal, CrystalMiss, CrystalRegistry, crystal_id
-from .lifecycle import DEFAULT_MIN_WINDOW, Stage, demote_persisted
+from .lifecycle import Stage, demote_persisted
 from .routes import Route
 from .scout import _MIN_ROWS_DEFAULT
 from .shadow import ShadowRow, _compare, _recorded_json, append_row_or_log, serve_with_shadow
@@ -125,7 +125,7 @@ _WARNED_LOCK = threading.Lock()
 def _check_settings(
     canary_rate: float,
     canary_rng: Callable[[], float],
-    min_window: int,
+    min_window: int | None,
     min_rows: int,
     on_stage_change: StageCallback | None = None,
 ) -> None:
@@ -141,6 +141,8 @@ def _check_settings(
     if on_stage_change is not None and not callable(on_stage_change):
         raise ValueError(f"on_stage_change must be callable or None, not {on_stage_change!r}")
     for name, value in (("min_window", min_window), ("min_rows", min_rows)):
+        if name == "min_window" and value is None:
+            continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{name} must be a whole number of at least 1, not {value!r}")
 
@@ -314,7 +316,7 @@ def serve(
     auto_advance: bool = True,
     canary_rate: float = DEFAULT_CANARY_RATE,
     canary_rng: Callable[[], float] = random.random,
-    min_window: int = DEFAULT_MIN_WINDOW,
+    min_window: int | None = None,
     min_rows: int = _MIN_ROWS_DEFAULT,
     on_stage_change: StageCallback | None = None,
 ) -> BaseModel:
@@ -352,9 +354,13 @@ def serve(
       It is meant for tests and is not a way to turn the canary off (the rate still applies).
       Reuse one `random.Random(seed).random` across calls: a new one per call repeats its
       first draw.
-    - `min_window` (default 20; a whole number, at least 1): the matches promotion needs.
-    - `min_rows` (default 20; a whole number, at least 1): the recorded rows the scout needs.
-      It also needs one input recorded twice, whatever `min_rows` is.
+    - `min_window` (a whole number, at least 1): the matches promotion needs. When not given, 1 for
+      a lookup built from the record on a route that does not redact, and 20 for any other candidate
+      or a redacting route.
+    - `min_rows` (default 20; a whole number, at least 1): the recorded rows the scout needs. On a
+      route that does not redact, rows of inputs with two answers do not count.
+      It also needs one input recorded twice, and the lookup it builds holds only inputs with
+      three identical recorded answers, whatever `min_rows` is.
 
     With `route.redact`, only what that function makes of the input is stored or given to a
     crystal, and records go under `route.key`, which then ends in `:redacted`. If it fails on the
@@ -420,7 +426,7 @@ async def _serve(
     auto_advance: bool,
     canary_rate: float,
     canary_rng: Callable[[], float],
-    min_window: int,
+    min_window: int | None,
     min_rows: int,
     on_stage_change: StageCallback | None,
 ) -> BaseModel:

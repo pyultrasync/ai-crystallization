@@ -2,6 +2,29 @@
 
 Releases are listed newest first. Each release is one commit on `main`.
 
+## 0.2.0
+
+- Code answers an input from a table of recorded inputs only after the record holds three
+  identical answers for it and no other.
+- Such a table starts to answer after one matching comparison with your function. A `min_window`
+  you pass yourself still governs. A rule you register, a function a model writes, and every
+  route that redacts its inputs need 20 matching comparisons.
+- An input recorded with two different answers stays with your function, and the route's other
+  inputs can still be answered by code. On a route that redacts its inputs, one such input keeps
+  the whole route from a first table.
+- Measured by replaying the recorded model answers of our purchase-card trials, 20 seeds, no
+  model call: on the November steady job code answered 242 of 600 calls, against 253 for a
+  cache that waits for three identical answers, with no answer different from the model. On every
+  job and seed, code gave no more differing or outdated answers than that cache, and it answered
+  no more calls. With exact inputs the library comes close to a cautious cache and does not beat it. The
+  figures are in the README under "Who it suits". The recorded answers are not published.
+- Limit with redaction: code sees only the redacted input. If a field you hide decides the answer,
+  three identical recorded answers do not show it. The 20 comparisons lower that risk and do not
+  remove it.
+- Limit with a promoted function: a promoted function, yours or one a model wrote, replaces the
+  table of recorded inputs for its route. An input it declines goes to your function or model,
+  even when its answer is on record.
+
 ## 0.1.1
 
 Small fixes and plainer text. The way a route builds, checks and serves code is unchanged: an

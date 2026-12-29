@@ -96,7 +96,7 @@ class App:
             crystals=self.crystals,
             live=self._live,
             canary_rng=lambda: self.draw,
-            min_rows=2,
+            min_rows=3,
             min_window=2,
             **settings,
         )
@@ -174,11 +174,11 @@ def test_input_redacted_route_is_served_and_the_original_is_nowhere(tmp_path, ca
 
 def test_lookup_built_from_redacted_rows_serves_and_records_a_contradiction_redacted(tmp_path):
     app = App(tmp_path)
-    for _ in range(4):
+    for _ in range(5):
         app.call()
     assert app.state().stage == "serving"
     app.call()
-    assert app.sources() == ["model"] * 4 + ["crystal"]
+    assert app.sources() == ["model"] * 5 + ["crystal"]
 
     app.call("crash")  # the lookup declines it, so the model answers and it is recorded
     app.draw, app.reply = 0.0, Team(team="sales")
@@ -187,6 +187,52 @@ def test_lookup_built_from_redacted_rows_serves_and_records_a_contradiction_reda
     assert Ticket.model_validate_json(last.input_json) == Ticket(email="hidden", topic="invoice")
     assert Team.model_validate_json(last.output_json) == app.reply
     assert SECRET not in stored(app.path)
+
+
+def hide_email(value):
+    """The README's redaction function."""
+    if hasattr(value, "email"):
+        value.email = "hidden"
+    return value
+
+
+def _stage(path: Path) -> str:
+    store = StateStore(path)
+    store.load()
+    state = store.get_route(KEY)
+    return "recorded" if state is None else state.stage
+
+
+def test_a_hidden_field_that_decides_the_answer_builds_no_table(tmp_path):
+    @crystallize(
+        crystals=CrystalRegistry(), root=tmp_path, name="triage", min_rows=3, redact=hide_email
+    )
+    def triage(email: str, ticket: str) -> str:
+        return "sales" if email == "bea@example.com" else "support"
+
+    path = tmp_path / "state.db"
+    assert triage("amy@example.com", "one") == "support"
+    assert triage("bea@example.com", "one") == "sales"
+    assert [triage("amy@example.com", "two") for _ in range(3)] == ["support"] * 3
+    assert StateStore(path).read_candidates(KEY) == []
+    assert _stage(path) == "recorded"
+
+    assert triage("bea@example.com", "two") == "sales"
+    assert read_calls(path)[-1].source == "model"
+
+
+def test_a_redacting_route_needs_twenty_matches_by_default(tmp_path):
+    @crystallize(
+        crystals=CrystalRegistry(), root=tmp_path, name="triage", min_rows=3, redact=hide_email
+    )
+    def triage(email: str, ticket: str) -> str:
+        return "support"
+
+    stages = []
+    for _ in range(23):
+        triage("amy@example.com", "one")
+        stages.append(_stage(tmp_path / "state.db"))
+    assert stages == ["recorded"] * 2 + ["shadowing"] * 20 + ["serving"]
 
 
 def test_candidate_gets_only_the_redacted_input_and_the_model_the_original(tmp_path):
