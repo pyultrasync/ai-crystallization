@@ -270,19 +270,21 @@ def test_input_recorded_twice_stays_out_of_a_rebuilt_table(tmp_path, app_type):
     assert app.answers()[2:] == [[*ALL, "Dara", "Eve"]]
 
 
-def test_waiting_model_written_candidate_is_not_displaced(tmp_path):
+def test_waiting_model_written_candidate_does_not_stop_the_table_from_learning(tmp_path):
     app = _serving(App(tmp_path))
     written = StoredCandidate(
         route_key="greet", version=2, identity="written", table=(), source="written by a model"
     )
     StateStore(app.state_path).append_candidate(written)
     app.calls("Dara", "Dara", "Dara")
-    assert [row.version for row in app.stored()] == [1, 2]
-    assert app.crystals.get("greet").version == 1
-
-    app.sql("DELETE FROM candidates WHERE version = 2")
-    app.calls("Dara")
-    assert app.answers() == [ALL, [*ALL, "Dara"]]
+    assert [(row.version, row.source) for row in app.stored()[:2]] == [
+        (1, None),
+        (2, "written by a model"),
+    ]
+    assert app.crystals.get("greet").version == 3
+    assert app.answers() == [ALL, [], [*ALL, "Dara"]]
+    app.calls("Dara", "Dara", "Dara")
+    assert app.promoted() == 3
 
 
 def test_two_processes_share_one_rebuild(tmp_path):

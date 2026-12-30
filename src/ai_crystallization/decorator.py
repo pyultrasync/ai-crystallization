@@ -21,7 +21,7 @@ from .crystal import Crystal, CrystalRegistry
 from .dispatch import _check_settings, _serve, serve
 from .routes import Route
 from .scout import _MIN_ROWS_DEFAULT
-from .state import STORE_FILE
+from .state import DEFAULT_ERROR_LIMIT, STORE_FILE
 
 __all__ = ["crystallize"]
 
@@ -52,6 +52,7 @@ class Adoption:
     state_path: Path
     crystals: CrystalRegistry  # the developer's: these candidates return plain values
     built: CrystalRegistry  # built or restored here: these return output_schema instances
+    error_limit: float = DEFAULT_ERROR_LIMIT  # as in `serve()`
     replaced: Crystal | None = None  # the developer's candidate that a later build replaced
 
     def replace_registered(self) -> None:
@@ -133,6 +134,7 @@ def crystallize(
     min_rows: int = _MIN_ROWS_DEFAULT,
     on_stage_change: StageCallback | None = None,
     redact: Callable[[BaseModel], BaseModel] | None = None,
+    error_limit: float = DEFAULT_ERROR_LIMIT,
 ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """Serve a typed function through `serve()`, with the function as the live answer.
 
@@ -157,9 +159,9 @@ def crystallize(
       of calls (the canary), where it runs in the background and only its answer is compared
       (match: row in the serving ledger in `root/state.db`; diff: row in the shadow ledger in
       `root/state.db`, also a corpus row if the crystal is a lookup built here, and the route
-      returns to shadowing). If the crystal misses, raises or returns a value that does not fit
-      the return annotation, one row goes to the serving ledger in `root/state.db`, then the
-      function answers and is recorded.
+      returns to shadowing unless `error_limit` allows the diff). If the crystal misses, raises or
+      returns a value that does not fit the return annotation, one row goes to the serving ledger
+      in `root/state.db`, then the function answers and is recorded.
     - retired: the function answers; no corpus row is written.
 
     At every stage an answered call also adds one row to the call ledger in `root/state.db`: whether
@@ -172,11 +174,12 @@ def crystallize(
     `auto_advance=False` transitions stay explicit, with `advance_persisted` on
     `StateStore(root / "state.db")`.
 
-    Four settings are passed to `serve()` on every call (see its docstring): `canary_rate`
+    Five settings are passed to `serve()` on every call (see its docstring): `canary_rate`
     (default 0.1; above 0, at most 1), `canary_rng` (default `random.random`; returns a number
     from 0 up to, not including, 1), `min_rows` (default 20) and `min_window` (default 1 for a
-    lookup built here on a route without `redact`, else 20), both whole numbers, at least 1. A bad
-    value raises ValueError before the function is decorated.
+    lookup built here on a route without `redact`, else 20), both whole numbers, at least 1, and
+    `error_limit` (default 0.05; 0, or from 0.005 to 0.3), which `generate_candidate` uses too. A
+    bad value raises ValueError before the function is decorated.
 
     `on_stage_change` is called once for each stage change a call commits, as in `serve()`: inline,
     so it should return quickly, and an Exception it raises is only logged.
@@ -213,7 +216,7 @@ def crystallize(
     own, so it must open its client itself: one bound to the caller's loop is not supported. Call
     `wait_for_comparisons()` before shutdown.
     """
-    _check_settings(canary_rate, canary_rng, min_window, min_rows, on_stage_change)
+    _check_settings(canary_rate, canary_rng, min_window, min_rows, on_stage_change, error_limit)
 
     def decorate(func: Callable[P, R]) -> Callable[P, R]:
         own_name = name or f"{getattr(func, '__module__', '')}.{getattr(func, '__qualname__', '')}"
@@ -221,7 +224,14 @@ def crystallize(
         signature = inspect.signature(func)
         # `built` is kept: it holds the candidates serve() and generate_candidate() build.
         state_path = root / STORE_FILE
-        adoption = Adoption(route, own_name, state_path, crystals, built=CrystalRegistry())
+        adoption = Adoption(
+            route,
+            own_name,
+            state_path,
+            crystals,
+            built=CrystalRegistry(),
+            error_limit=error_limit,
+        )
 
         def typed_crystals() -> CrystalRegistry:
             """The route's current candidate, answering with output_schema instances."""
@@ -281,6 +291,7 @@ def crystallize(
             "min_window": min_window,
             "min_rows": min_rows,
             "on_stage_change": on_stage_change,
+            "error_limit": error_limit,
         }
 
         @functools.wraps(func)

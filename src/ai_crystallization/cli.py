@@ -43,7 +43,7 @@ from .report import (
 )
 from .routes import _REDACTED, Route
 from .scout import score_route
-from .state import STORE_FILE, StateStore, utc_text
+from .state import DEFAULT_ERROR_LIMIT, STORE_FILE, StateStore, utc_text
 
 _COMMANDS = {
     "status": "the stage of each route and every stage change that led to it",
@@ -55,8 +55,11 @@ _ACTIONS = {
     "other; a scouted route moves to built",
     "promote": "move a route from shadowing to serving, if its candidate has a clean shadow window "
     "of at least 1 match for a table built from the record on a route that does not redact, and of "
-    f"at least {DEFAULT_MIN_WINDOW} matches for any other candidate or a route that redacts",
-    "demote": "move a route from serving back to shadowing",
+    f"at least {DEFAULT_MIN_WINDOW} matches for any other candidate or a route that redacts. "
+    "A function a model wrote must meet the default error limit instead, unless its route is "
+    "served at limit 0",
+    "demote": "move a route from serving back to shadowing, where it stays until you "
+    "promote it by hand",
     "retire": "move a route from serving to retired, which is final",
 }
 _LOOP = "run the whole loop over example inputs with a real model, which spends your money"
@@ -66,7 +69,21 @@ _LOOP_CALLS = 60  # the sample takes 41 when every reply is usable
 def _status(routes: Sequence[RouteStatus]) -> str:
     lines = []
     for route in routes:
-        lines.append(f"{route.route_key}: {stage_text(route.stage)}")
+        held = " (held by hand)" if route.held else ""
+        shares = ", ".join(
+            f"{name} no comparisons yet" if share is None else f"{name} {share:.1%}"
+            for name, share in route.differences
+        )
+        differences = f", differences: {shares}" if shares else ""
+        calls = ""
+        if route.writing_calls or route.earlier_writing_unknown:
+            others = UNKNOWN if route.model_calls is None else f"{route.model_calls:,d}"
+            calls = f", model calls: {others}, writing calls: {route.writing_calls:,d}"
+            calls += " (earlier ones unknown)" if route.earlier_writing_unknown else ""
+        failed = ", the newest written rule can no longer come on" if route.rule_failed else ""
+        failed += "; generate_candidate() can write a new one" if route.rewrite_possible else ""
+        stage = stage_text(route.stage)
+        lines.append(f"{route.route_key}: {stage}{held}{differences}{calls}{failed}")
         for change in route.history:
             move = f"  {change.ts}  {change.from_stage} -> {change.to_stage}  {change.evidence}"
             lines.append(move.rstrip())
@@ -153,9 +170,11 @@ def _move(command: str, state_path: Path, key: str) -> str:
         target = Stage.SERVING if command == "promote" else Stage.RETIRED
         if _FORWARD.get(stage, target) is not target:
             raise TransitionRefused(f"cannot {command} {key!r}: route is {stage.value}")
-        window = None
+        window, error_limit = None, DEFAULT_ERROR_LIMIT
         if command == "promote":
             window = shadow_window(state_path, key)
+            if store.rule_attempt(key, window.candidate or "") is None:
+                error_limit = 0  # never served above limit 0, so there is no look to pass
             evidence += (
                 f", shadow window: {window.matches} matches, {window.diffs} diffs, "
                 f"{window.misses} misses"
@@ -168,6 +187,7 @@ def _move(command: str, state_path: Path, key: str) -> str:
             evidence=evidence,
             window=window,
             cause=StageCause.MANUAL,
+            error_limit=error_limit,
         )
     return f"{key}: {stage.value} -> {moved.value}"
 
@@ -202,7 +222,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ai-crystallization",
         description="Read what a store holds, move one route by hand, or run the whole loop once. "
-        "Only `loop` calls a model, and only with --spend.",
+        "Only `loop` calls a model, and only with --spend. On a route that does not redact, a "
+        "function a model wrote and the table of recorded answers serve side by side: the table "
+        "answers first.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (_COMMANDS | _ACTIONS).items():

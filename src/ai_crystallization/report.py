@@ -15,7 +15,14 @@ from .announcements import StageChange
 from .build import two_answer_counts
 from .calls import CallRow, read_calls
 from .corpus import read_corpus
-from .lifecycle import Stage, _window
+from .lifecycle import (
+    _FUNCTION_CODE,
+    _LOOKUP_CODE,
+    Stage,
+    _is_code,
+    _window,
+    has_failed_for_good,
+)
 from .scout import score_route
 from .shadow import read_ledger
 from .state import StateStore
@@ -65,6 +72,11 @@ class RouteReport:
     # than once. Both are None when no input has two answers (see `two_answer_counts`).
     two_answer_inputs: int | None = None
     repeated_inputs: int | None = None
+    # The part of `crystal_calls` answered by the table of recorded inputs and by a model-written
+    # function. Both are None when no call row names either: a candidate registered by hand and rows
+    # of earlier versions are only in `crystal_calls`.
+    table_calls: int | None = None
+    model_written_calls: int | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +84,16 @@ class RouteStatus:
     route_key: str
     stage: Stage | UnknownStage
     history: tuple[StageChange, ...]  # every recorded stage change, oldest first
+    held: bool = False  # demoted by hand and not promoted by hand since
+    # ("table", share) and ("written rule", share): how often each differed from the live answer;
+    # a share is None without comparisons. Empty until a model-written function was served with an
+    # error limit above 0. The rule's share is of its current attempt.
+    differences: tuple[tuple[str, float | None], ...] = ()
+    model_calls: int | None = None  # as in `RouteReport`: calls that write a rule are not in it
+    writing_calls: int = 0  # every time the model was asked to write a rule, rewrites included
+    earlier_writing_unknown: bool = False  # more may have been made before they were counted
+    rule_failed: bool = False  # the newest model-written function can no longer come on
+    rewrite_possible: bool = False  # it failed, and `generate_candidate` may still ask the model
 
 
 def _stage(store: StateStore, route_key: str) -> Stage | UnknownStage:
@@ -91,6 +113,42 @@ def stage_text(stage: Stage | UnknownStage) -> str:
     if isinstance(stage, UnknownStage):
         return f"{stage.value!r} (not known to this version)"
     return stage.value
+
+
+def _differences(store: StateStore, route_key: str) -> tuple[tuple[str, float | None], ...]:
+    """`RouteStatus.differences`, of the candidates in use, else of the newest stored ones."""
+    stored = store.read_candidates(route_key)
+    state = store.get_route(route_key)
+    used = [] if state is None else [state.accepted_function, state.promoted_candidate]
+
+    def pick(code: str, built: list[str]) -> str | None:
+        return next(
+            (found for found in used if _is_code(found, code)), built[-1] if built else None
+        )
+
+    rule = pick(_FUNCTION_CODE, [row.identity for row in stored if row.source is not None])
+    attempt = None if rule is None else store.rule_attempt(route_key, rule)
+    if attempt is None:
+        return ()
+    found = [("written rule", attempt.differed / attempt.compared if attempt.compared else None)]
+    table = pick(_LOOKUP_CODE, [row.identity for row in stored if row.source is None])
+    if table is not None:
+        window = _window(store, route_key, table)
+        differed = window.diffs - window.failures
+        compared = window.matches + differed + store.canary_matches(route_key, table)
+        found.insert(0, ("table", differed / compared if compared else None))
+    return tuple(found)
+
+
+def _rule_failed(store: StateStore, route_key: str) -> bool:
+    """`RouteStatus.rule_failed`, by the check that lets `generate_candidate` write it again."""
+    written = [row.identity for row in store.read_candidates(route_key) if row.source is not None]
+    if not written:
+        return False
+    attempt = store.rule_attempt(route_key, written[-1])
+    # No attempt means it was not served above limit 0.
+    limit = 0 if attempt is None else attempt.error_limit
+    return limit is not None and has_failed_for_good(store, route_key, written[-1], limit)
 
 
 def route_status(*, state_path: Path, route_key: str | None = None) -> list[RouteStatus]:
@@ -118,7 +176,26 @@ def route_status(*, state_path: Path, route_key: str | None = None) -> list[Rout
         history = tuple(
             StageChange(key, r.from_stage, r.to, r.evidence, r.ts, r.cause) for r in rows
         )
-        found.append(RouteStatus(key, _stage(store, key), history))
+        held = state is not None and state.held
+        stage, failed = _stage(store, key), _rule_failed(store, key)
+        writing_calls, earlier_unknown = store.writing_calls(key)
+        found.append(
+            RouteStatus(
+                key,
+                stage,
+                history,
+                held,
+                _differences(store, key),
+                model_calls=store.model_calls(key),
+                writing_calls=writing_calls,
+                earlier_writing_unknown=earlier_unknown,
+                rule_failed=failed,
+                rewrite_possible=failed
+                and isinstance(stage, Stage)
+                and stage is not Stage.RETIRED
+                and store.tries_left(key) > 0,
+            )
+        )
     return found
 
 
@@ -169,6 +246,7 @@ def crystallization_report(
         rows = [r for r in calls if r.route_key == key]
         model_rows = [r for r in rows if r.source == "model"]
         crystal_calls = len(rows) - len(model_rows)
+        kinds = Counter(r.crystal_kind for r in rows if r.crystal_kind is not None)
         window = _window(store, key, store.newest_compared(key))
         fitness = _scout_fitness(state_path, key, unreadable)  # also counts unreadable examples
         two_answers, repeated = two_answer_counts(key, store) or (None, None)
@@ -185,6 +263,8 @@ def crystallization_report(
                 unreadable_rows=unreadable[key],
                 two_answer_inputs=two_answers,
                 repeated_inputs=repeated,
+                table_calls=kinds["table"] if kinds else None,
+                model_written_calls=kinds["model_written"] if kinds else None,
             )
         )
     return report
@@ -203,7 +283,8 @@ def render_table(table: Sequence[Sequence[str]]) -> str:
 
 
 def render_report(report: Sequence[RouteReport]) -> str:
-    """The report as a plain-text table with one line per route, then a line that counts the
+    """The report as a plain-text table with one line per route, then a line that counts the answers
+    by source for routes answered by a table or a model-written function, a line that counts the
     repeated inputs with two answers and a last line that counts the unreadable rows, each only if
     there are any."""
     if not report:
@@ -222,6 +303,20 @@ def render_report(report: Sequence[RouteReport]) -> str:
         for r in report
     ]
     text = render_table(table)
+    by_source = []
+    for r in report:
+        if r.table_calls is None or r.model_written_calls is None:
+            continue
+        counts = {
+            "table": r.table_calls,
+            "model-written function": r.model_written_calls,
+            "other crystal": (r.crystal_calls or 0) - r.table_calls - r.model_written_calls,
+            "model": r.model_calls or 0,
+        }
+        shown = ", ".join(f"{count:,d} {name}" for name, count in counts.items() if count)
+        by_source.append(f"{r.route_key} {shown}")
+    if by_source:
+        text += f"\nanswers by source: {'; '.join(by_source)}"
     varying = [
         f"{r.route_key} {r.two_answer_inputs:,d} of {r.repeated_inputs:,d}"
         for r in report

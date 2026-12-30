@@ -460,6 +460,8 @@ def test_older_shape_is_upgraded_whatever_the_number(serving_app, number):
         "DROP TABLE outcomes",
         "DELETE FROM summarized",
         "ALTER TABLE history DROP COLUMN cause",
+        "ALTER TABLE routes DROP COLUMN held",
+        "ALTER TABLE routes DROP COLUMN accepted_function",
     )
     _set_number(path, number)
     assert serving_app.stored_stage() == "serving"
@@ -468,6 +470,7 @@ def test_older_shape_is_upgraded_whatever_the_number(serving_app, number):
         assert db.execute("SELECT count(*) FROM outcomes").fetchone() == (0,)
         assert "cause" in [column[1] for column in db.execute("PRAGMA table_info(history)")]
         assert db.execute("SELECT count(*) FROM summarized").fetchone() == (1,)
+        assert db.execute("SELECT held, accepted_function FROM routes").fetchall() == [(0, None)]
     assert _number(path) == STORE_FORMAT
 
 

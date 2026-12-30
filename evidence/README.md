@@ -193,7 +193,8 @@ disagreement caught in 50 of 50 seeds; forced calls until caught: min 1, max 42,
 ```
 
 What the replay does: the harness runs unchanged and the library does all its own work (recording,
-the offline check, shadow comparison, promotion, canary, demotion). Only the model is replaced:
+the offline check, shadow comparison, promotion, canary, demotion), at `error_limit=0`, the rule of
+the day of the run. Only the model is replaced:
 a date question gets the answer the model gave in the run, and the request for a function gets the
 function the model wrote in the run. By default the dates keep the order of the run and each seed
 only changes the canary's draws. Add `--vary both` for what the harness's own `--seed` does, which

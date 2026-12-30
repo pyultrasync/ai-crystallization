@@ -49,7 +49,7 @@ class Model:
 class App:
     """One process: a decorated function and its registry on the state under `root`."""
 
-    def __init__(self, root: Path, prefix: str = "") -> None:
+    def __init__(self, root: Path, prefix: str = "", **settings) -> None:
         self.root = root
         self.live: list[str] = []
         self.crystals = CrystalRegistry()
@@ -60,6 +60,7 @@ class App:
             name="shout",
             canary_rng=lambda: 0.99,
             min_window=2,
+            **settings,
         )
         def shout(text: str) -> str:
             """Upper-case the text."""
@@ -87,7 +88,7 @@ def model() -> Model:
 
 
 def test_built_candidate_is_shadowed_promoted_and_serves_after_a_restart(tmp_path, model):
-    app = App(tmp_path)
+    app = App(tmp_path, error_limit=0)
     app.record()
     result = generate_candidate(app.shout, model=model)
     assert (result.route_key, result.outcome) == ("shout", "registered")
@@ -97,13 +98,14 @@ def test_built_candidate_is_shadowed_promoted_and_serves_after_a_restart(tmp_pat
     identity = result.crystal.identity
     assert identity.startswith("ai_crystallization.pure_source.source_output@")
 
-    app.shout("f")  # recorded; the route then enters shadow
-    assert app.state().stage == "shadowing"
-    assert [app.shout("g"), app.shout("h")] == ["G", "H"]
+    app.shout("f")  # compared; the route stays where it is
+    assert app.state() is None
+    assert app.shadowed() == [("match", identity)]
+    assert app.shout("g") == "G"
     assert app.shadowed() == [("match", identity)] * 2
     assert (app.state().stage, app.state().promoted_candidate) == ("serving", identity)
 
-    restarted = App(tmp_path, prefix="live ")
+    restarted = App(tmp_path, prefix="live ", error_limit=0)
     assert restarted.shout("never recorded") == "NEVER RECORDED"
     assert restarted.live == []
     assert len(model.prompts) == 1
@@ -172,7 +174,8 @@ def test_command_builds_for_a_decorated_function(tmp_path, module, model, capsys
     app = App(tmp_path / "root")  # the app's next start
     app.shout("f")
     app.shout("g")
-    [(outcome, candidate)] = app.shadowed()
+    [(outcome, candidate), second] = app.shadowed()
+    assert second == (outcome, candidate)
     assert outcome == "match"
     assert candidate.startswith("ai_crystallization.pure_source.source_output@")
 

@@ -24,6 +24,7 @@ from .announcements import StageCallback, StageCause
 from .corpus import CorpusRow, read_corpus
 from .crystal import INITIAL_VERSION, Crystal, CrystalMiss, CrystalRegistry
 from .lifecycle import (
+    _LOOKUP_CODE,
     Stage,
     TransitionLost,
     TransitionRefused,
@@ -35,7 +36,7 @@ from .pure_source import SourceRefused, check_source, route_contract, source_out
 from .replay import ReplayResult, _reload, replay_corpus
 from .routes import Route
 from .scout import CorpusTotals, score_route
-from .state import RECENT_INPUTS, RecordedAnswer, StateStore, StoredCandidate
+from .state import DEFAULT_ERROR_LIMIT, RECENT_INPUTS, RecordedAnswer, StateStore, StoredCandidate
 
 __all__ = [
     "BuildResult",
@@ -106,7 +107,12 @@ def _exact_match(
     return Crystal(route_key=route.key, impl=answer, version=version, adapts=lookup)
 
 
-def _from_source(route: Route, source: str, version: int = INITIAL_VERSION) -> Crystal:
+def _from_source(
+    route: Route,
+    source: str,
+    version: int = INITIAL_VERSION,
+    shown: tuple[str, ...] | None = None,
+) -> Crystal:
     """The candidate that answers with model-written `source`. SourceRefused if it may not run."""
     check_source(source)
     output = functools.partial(source_output, source, route_contract(route))
@@ -116,7 +122,7 @@ def _from_source(route: Route, source: str, version: int = INITIAL_VERSION) -> C
             raise CrystalMiss(f"not a {route.input_schema.__name__}")
         return route.output_schema.model_validate_json(output(payload.model_dump_json()))
 
-    return Crystal(route_key=route.key, impl=answer, version=version, adapts=output)
+    return Crystal(route_key=route.key, impl=answer, version=version, adapts=output, shown=shown)
 
 
 def _is_built(crystal: Crystal) -> bool:
@@ -129,6 +135,14 @@ def _is_built(crystal: Crystal) -> bool:
 def is_lookup(crystal: Crystal) -> bool:
     """Is `crystal` a table of recorded answers, as `build_candidate` makes?"""
     return isinstance(crystal.adapts, functools.partial) and crystal.adapts.func is _recorded_output
+
+
+def waits_beside(route: Route, stage: Stage, current: Crystal | None) -> bool:
+    """Does a new model-written function wait beside `current`, and not replace it? Yes beside a
+    table, and before the first one is built. A route that redacts has one place for both."""
+    if route.redact is not None:
+        return False
+    return stage in _BEFORE_BUILT if current is None else is_lookup(current)
 
 
 def lookup_declines(crystal: Crystal | None, input_json: str) -> bool:
@@ -270,7 +284,7 @@ def _restored(route: Route, row: StoredCandidate) -> Crystal | None:
         crystal = (
             _exact_match(route, row.table, row.version)
             if row.source is None
-            else _from_source(route, row.source, row.version)
+            else _from_source(route, row.source, row.version, row.shown)
         )
     except (SourceRefused, PydanticUserError):
         crystal = None
@@ -289,18 +303,44 @@ def _restored(route: Route, row: StoredCandidate) -> Crystal | None:
     return None
 
 
+def _places(
+    route: Route, stage: Stage, promoted: str | None, rows: list[StoredCandidate]
+) -> tuple[list[StoredCandidate], StoredCandidate | None]:
+    """The stored rows the current candidate is taken from, and the model-written function that
+    waits beside it. No function waits if it is promoted, or alone took the route to SHADOWING."""
+    written = [row for row in rows if row.source is not None]
+    tables = [row for row in rows if row.source is None]
+    if (
+        not written
+        or route.redact is not None
+        or promoted in {row.identity for row in written}
+        or not (
+            tables
+            or stage in _BEFORE_BUILT
+            or (promoted or "").partition("@")[0] == _LOOKUP_CODE  # a table that cannot be read
+        )
+    ):
+        return rows, None
+    return tables, written[-1]
+
+
 def load_promoted(
-    route: Route, promoted: str, store: StateStore, crystals: CrystalRegistry
+    route: Route,
+    promoted: str,
+    store: StateStore,
+    crystals: CrystalRegistry,
+    beside: bool = False,
 ) -> Crystal | None:
     """The stored candidate with the identity `promoted`, or None when no stored copy can run, as
-    for a candidate registered by hand: its code is not stored."""
+    for a candidate registered by hand: its code is not stored. With `beside` that is the identity
+    of the function accepted beside the promoted table."""
 
     def load() -> Crystal | None:
-        store.load()  # the store then also reads the promoted candidate, however old it is
+        store.load()  # the store then also reads the named candidate, however old it is
         rows = [row for row in store.read_candidates(route.key) if row.identity == promoted]
         return _restored(route, rows[-1]) if rows else None
 
-    return crystals.promoted(route.key, promoted, load)
+    return crystals.promoted(route.key, promoted, load, beside)
 
 
 def is_older_build(crystal: Crystal, promoted: Crystal) -> bool:
@@ -322,6 +362,9 @@ def open_candidates(
     With `replacement`, a SERVING route whose promoted candidate loads continues with the newest
     stored candidate instead, if that is another one; `load_promoted` then gives the promoted one.
 
+    A model-written function that waits beside a table, or for the first one, is restored to its own
+    place (see `CrystalRegistry.waiting`) and not as the current candidate.
+
     A promoted built candidate that does not load is noted in `crystals`, and `advance_route`
     then demotes the route.
     """
@@ -331,9 +374,16 @@ def open_candidates(
     named = set() if state is None else {promoted, *store.spent_candidates(route.key)} - {None, ""}
     # Read before the rows: a candidate stored in between is then loaded by a later call.
     newest = store.newest_version(route.key)
-    rows = store.read_candidates(route.key)
+    rows, apart = _places(route, stage, promoted, store.read_candidates(route.key))
+    function = crystals.waiting(route.key)
+    present = crystals.get(route.key)
+    if function is not None and (function.identity == promoted or not (present or apart)):
+        crystals.adopt(function)
+        present = function
+    elif function is None and apart and (present is None or is_lookup(present)):
+        function = _restored(route, apart)
     restored = None
-    if rows and crystals.get(route.key) is None:
+    if rows and present is None:
         restored = _restored(
             route,
             max(
@@ -347,7 +397,7 @@ def open_candidates(
         and promoted.split(".", 1)[0] == __package__  # built here, not registered by hand
         and (restored is None or restored.identity != promoted)
     )
-    if crystals.get(route.key) is None:
+    if present is None:
         crystals.note_unloadable(route.key, (promoted, newest) if promoted and lost else None)
     waiting = None  # a newer build than the promoted one
     if (
@@ -357,7 +407,9 @@ def open_candidates(
         and restored.identity == promoted != rows[-1].identity
     ):
         waiting = _restored(route, rows[-1])
-    current = crystals.reopen(route.key, max(len(named), newest), waiting or restored)
+    current = crystals.reopen(
+        route.key, max(len(named), newest), waiting or restored, function if apart else None
+    )
     if stage in _HAS_CANDIDATE and current is None:
         _log.warning(
             "route %r is %s but has no crystal: the model answers until a candidate is built",
@@ -382,6 +434,7 @@ def may_shadow(
     crystals: CrystalRegistry,
     *,
     state_path: Path,
+    error_limit: float = DEFAULT_ERROR_LIMIT,
 ) -> bool:
     """`serve` asks this before it shadows `crystal`. False for a built candidate that fails
     `replay_corpus` on the inputs recorded last, or whose corpus cannot be read. It is checked once
@@ -391,7 +444,7 @@ def may_shadow(
     def check() -> bool:
         try:
             store = StateStore(state_path, only=route.key)
-            result = replay_corpus(route, crystal, _recent_evidence(route, store))
+            result = replay_corpus(route, crystal, _recent_evidence(route, store), error_limit)
             passed = _reproduces(result, store)
         except Exception as exc:  # must not cost the caller the live answer
             # Only the type: the text of a validation error quotes the recorded data.
@@ -443,6 +496,7 @@ def enter_shadow(
     unscouted: bool = False,
     recent: bool = False,
     on_stage_change: StageCallback | None = None,
+    error_limit: float = DEFAULT_ERROR_LIMIT,
 ) -> Stage:
     """Move a BUILT route to SHADOWING with its current candidate, and persist it.
 
@@ -454,6 +508,10 @@ def enter_shadow(
 
     `recent=True`, which `serve` passes, checks the inputs recorded last in place of the whole
     corpus. A candidate that declines all of those is then not refused if there may be more.
+
+    `error_limit` is as in `serve()`; `replay_corpus` applies it to a model-written function.
+
+    Without a current candidate, the waiting model-written function enters and becomes current.
     """
     store = StateStore(state_path, on_stage_change, only=route.key)
     store.load()
@@ -461,18 +519,20 @@ def enter_shadow(
     if stage is not Stage.BUILT and not (unscouted and stage in _BEFORE_BUILT):
         raise TransitionRefused(f"cannot shadow {route.key!r}: route is {stage.value}, not built")
     open_candidates(route, store, crystals)
-    crystal = crystals.get(route.key)
+    crystal = crystals.get(route.key) or crystals.waiting(route.key)
     if crystal is None:
         raise TransitionRefused(f"cannot shadow {route.key!r}: it has no candidate")
     if _is_built(crystal):
         rows = _recent_evidence(route, store) if recent else _evidence(route, store)
-        result = replay_corpus(route, crystal, rows)
+        result = replay_corpus(route, crystal, rows, error_limit)
         if not (_reproduces(result, store) if recent else result.passed):
             raise ShadowEntryRefused(result)
         evidence = evidence or f"offline check {result.counts}"
-    return _persist_move(
+    moved = _persist_move(
         store, route.key, stage, Stage.SHADOWING, ts, evidence, StageCause.ADVANCEMENT
     )
+    crystals.adopt(crystal)
+    return moved
 
 
 def _stored_identity(crystal: Crystal) -> str:
@@ -550,9 +610,11 @@ def is_outgrown_lookup(route: Route, crystal: Crystal, store: StateStore, input_
     recorded at least three times, always with one output that reloads as recorded. Outputs that
     `evidence_filter` leaves out do not count.
 
-    False while a newer model-written candidate is stored: a new lookup would get a higher version
-    and displace that candidate, which waits for its own window."""
-    if not lookup_declines(crystal, input_json):
+    On a route that redacts, False while a newer model-written candidate is stored: both share one
+    place there, so a new lookup would get a higher version and displace that candidate, which waits
+    for its own window."""
+    written = route.redact is None and _is_built(crystal) and not is_lookup(crystal)
+    if not (written or lookup_declines(crystal, input_json)):
         return False
     answer = store.recorded_answer(route.key, input_json)
     if (
@@ -569,7 +631,8 @@ def is_outgrown_lookup(route: Route, crystal: Crystal, store: StateStore, input_
     ):
         return False
     return not (
-        store.newest_version(route.key) > crystal.version
+        route.redact is not None
+        and store.newest_version(route.key) > crystal.version
         and any(
             row.version > crystal.version and row.source is not None
             for row in store.read_candidates(route.key)
@@ -607,7 +670,11 @@ def rebuild_lookup(
         return
     rows = _recent_evidence(route, store)
     outputs = _recorded_outputs(route, rows)
-    learned = replaced.adapts.args[0] if isinstance(replaced.adapts, functools.partial) else ()
+    learned = (
+        replaced.adapts.args[0]
+        if isinstance(replaced.adapts, functools.partial) and is_lookup(replaced)
+        else ()
+    )
     kept = [pair for pair in learned if pair[0] not in outputs]
     table = tuple(sorted([*kept, *_lookup_table(route, outputs)]))
     identity = _stored_identity(_exact_match(route, table))

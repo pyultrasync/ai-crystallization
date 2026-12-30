@@ -2,7 +2,7 @@
 # written on 2026-12-26 to replay the run of 2026-12-25 against its recorded answers.
 #
 # What differs from live_proof_1a107e2.py: this file is not a harness. It loads a harness file
-# (--harness) and calls its run() unchanged, with three differences around it:
+# (--harness) and calls its run() unchanged, with four differences around it:
 #   1. The model. In place of a real model it answers from the run's record: the recorded answer
 #      per date, and the recorded function for the one request to write a function.
 #   2. Sampled answers use the true date. The run did not store the model's answer to a canary
@@ -10,6 +10,8 @@
 #      for an input with no recorded answer, the true date is returned and counted ("stand-ins").
 #   3. The seed. By default the dates keep the order of the run (seed 7) and each seed only seeds
 #      the canary's random generator; the harness itself uses one seed for both (--vary both).
+#   4. The limit. The run was made when one difference stopped a written function, so `serve` and
+#      `generate_candidate` get error_limit=0, which keeps that rule.
 # It writes no evidence folder and makes no model call.
 """Replay the measured run against its recorded model answers. No model call, no network, no key.
 
@@ -41,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import importlib.util
 import io
 import json
@@ -58,6 +61,8 @@ def load_harness(path: Path):
     module = importlib.util.module_from_spec(spec)
     sys.modules["harness"] = module
     spec.loader.exec_module(module)
+    for name in ("serve", "generate_candidate"):
+        setattr(module, name, functools.partial(getattr(module, name), error_limit=0))
     return module
 
 

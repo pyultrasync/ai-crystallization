@@ -107,9 +107,13 @@ class App:
         self.prompts.append(prompt)
         return SOURCE
 
-    def generate(self) -> str:
+    def generate(self, **settings) -> str:
         return generate_candidate(
-            self.route, state_path=self.path, crystals=self.crystals, model=self._builder
+            self.route,
+            state_path=self.path,
+            crystals=self.crystals,
+            model=self._builder,
+            **settings,
         ).outcome
 
     def register(self, impl) -> Crystal:
@@ -148,18 +152,18 @@ def test_input_redacted_route_is_served_and_the_original_is_nowhere(tmp_path, ca
     caplog.set_level(logging.DEBUG)
     app = App(tmp_path)
     for topic in ("invoice 1", "crash 1", "invoice 2", "crash 2"):
-        app.call(topic, auto_advance=False)
-    assert app.generate() == "registered"
+        app.call(topic, auto_advance=False, error_limit=0)
+    assert app.generate(error_limit=0) == "registered"
     for topic in ("invoice 3", "crash 3", "invoice 4"):
-        app.call(topic)
+        app.call(topic, error_limit=0)
     assert app.state().stage == "serving"
 
     app.draw = 0.0
-    assert app.call("invoice 5") == Team(team="billing")
+    assert app.call("invoice 5", error_limit=0) == Team(team="billing")
     assert app.sources()[-1] == "crystal"
     assert [row.outcome for row in read_ledger(app.path, "serving")] == ["canary_match"]
     app.reply = Team(team="sales")
-    app.call("invoice 6")
+    app.call("invoice 6", error_limit=0)
     assert read_ledger(app.path)[-1].outcome == "canary_diff"
     assert app.state().stage == "shadowing"
 

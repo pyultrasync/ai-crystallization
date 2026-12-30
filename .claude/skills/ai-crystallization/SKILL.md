@@ -8,11 +8,11 @@ license: Apache-2.0
 
 The library records the calls of one decorated function and builds plain code, a *candidate*, that
 gives the same answers. The candidate is compared with the function on real calls and answers by
-itself after enough matches. A sample of its answers is still checked against the function.
+itself after enough matches. About 1 answer in 10 is still checked against the function.
 
 ## Use it when
 
-It is meant for jobs where each input has one right answer that code can work out from the input itself, such as putting a date, an amount or a reference number into a fixed format. So far we have shown this only on a small set of dates. Labelling and routing jobs are a poor fit: in our tests the model often did not give the same answer twice, and where it did, the rules it wrote still differed from it too often to take over, so most calls stayed with your function or with the table of answers it had already given.
+It is meant for jobs where each input has one right answer that code can work out from the input itself, such as putting a date, an amount or a reference number into a fixed format. So far we have shown this on a small set of dates and on four small text jobs, mostly made-up text: see [Measured results](#measured-results). Labelling and routing jobs are a poor fit: in our tests the model often did not give the same answer twice, and where it did, the rules it wrote still differed from it too often to take over, so most calls stayed with your function or with the table of answers it had already given.
 
 - The project is Python 3.12 or later and has a function that calls a model for a typed answer:
   pick a category, normalise a date, pull fields out of a form.
@@ -20,7 +20,7 @@ It is meant for jobs where each input has one right answer that code can work ou
   which one you expect:
   - **Inputs repeat**, value for value. The library then builds a lookup table by itself. It
     answers inputs with at least three identical recorded answers and no different one, and no
-    others.
+    others. The canary, the library's sampled check, still compares about 1 in 10 of its answers.
   - **A plain rule or function could give the answer**, as with a date format, though inputs
     seldom repeat. Then nothing takes over by itself. It needs a candidate: one the user writes
     (README "Bring your own candidate"), or one from the model-writing command, which calls a
@@ -100,7 +100,8 @@ If the user wants one of these, give the command and let the user run it.
    - `crystals` and `root` are required. Give `root` a folder of its own that stays between runs,
      on a local disk and at the same place on every start. Keep it out of version control.
    - Set `name`, unique under `root`, so the history survives a rename of the function.
-   - Keep the default settings. Settings are not stored, so they must be the same on every start.
+   - Keep the default settings, unless the user asks for another `error_limit` (see "The limit on a
+     function a model wrote"). Settings are not stored, so they must be the same on every start.
    - An `async def` function stays awaitable. Each call briefly blocks the event loop while the
      store is read and written. For the sampled check the function runs on a background thread,
      on an event loop of its own, so it must open its model client inside the function. If it
@@ -147,6 +148,8 @@ ai-crystallization scout --state path/to/root
 
 - `status` prints the stage of each route and every stage change. `report` prints who answered.
   `scout` says whether the recorded calls are regular enough to build a candidate.
+- A route the user demotes by hand stays with the function until the user promotes it by hand.
+  `status` shows it as `held by hand`.
 - In code, `crystallization_report(state_path=root / "state.db")` returns one row per route with
   `stage`, `model_calls` and `crystal_calls`.
 - To be told of each change, pass `on_stage_change=` a function. It gets a `StageChange` with
@@ -164,13 +167,33 @@ ai-crystallization scout --state path/to/root
   recorded. Without `redact`, `scout` leaves the calls of such inputs out of its verdict and its
   count, so it may print `corpus_thin` for longer; its determinism is that of the whole record. Once
   a candidate answers, it answers the inputs it covers, about one answer in ten is compared with the
-  function, and one disagreement sends the route back to `shadowing`.
+  function, and one disagreement sends the route back to `shadowing` (for a function a model wrote,
+  the second in its last 20 comparisons).
 - A route that redaction holds with the function from its earliest answer is named by no output.
   `status` keeps its stage, `report` shows model calls rising and no new crystal calls, and
   `scout` stops counting recorded calls, so its `corpus_thin` may never clear. A route that was
   already `serving` shows one step back to `shadowing` in `status`, with the text "redaction
   changed an answer", and `on_stage_change` gets the cause `redaction`.
 - Tell the user to call `wait_for_comparisons()` before the program stops.
+
+## The limit on a function a model wrote
+
+The limit on a function a model wrote is 5% by default (`error_limit`), proven at 95%: if every
+function written for a route differs from yours in 5% or more of its answers, one of them comes on
+in fewer than 5 of 100 cases. That chance covers all 5 writing tries of a route together, until a
+function comes on. From then on the route has 5 new tries and the chance counts anew, as it does
+for a function that was switched off and is compared again. About 20 wrong answers can still leave
+before a function that turned bad is off. The limit does not say how many answers are wrong: the
+comparison is with your function, not with the truth, and once the function answers, only a sample
+is compared.
+
+By default it comes on after 101 comparisons without a difference, 160 with at most 1, 286 with at
+most 3 or 429 with at most 6, and goes off at the second difference in its last 20. Set another
+limit with `@crystallize(..., error_limit=0.02)` or `serve(..., error_limit=0.02)`: 0, or from 0.005
+to 0.3. `error_limit=0` is the strict behaviour: the function needs 20 matches, and one difference
+stops it for good. The limit covers only functions a model wrote. For the table and for a rule you
+register, the canary still compares about 1 in 10 answers, and one difference drops that input from
+the table or takes your rule out of service.
 
 ## Known limits
 
@@ -185,7 +208,7 @@ ai-crystallization scout --state path/to/root
 - A candidate built from the record starts with the 200 inputs recorded last.
 - The command line does not know settings passed in code: `scout` and `promote` judge with the
   defaults.
-- Version 0.2.0. The API will change before 1.0.
+- Version 0.3.0. The API will change before 1.0.
 
 ## Undo
 

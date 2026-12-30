@@ -7,6 +7,8 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
@@ -40,16 +42,71 @@ _LEDGER_FIELDS = (
 )
 # The identity in a stored candidate's JSON text; NULL when that is unreadable.
 _IDENTITY = "CASE WHEN json_valid(candidate) THEN json_extract(candidate, '$.identity') END"
+# 1 for a stored model-written function; 0 for a table, and for unreadable text.
+_IS_WRITTEN = (
+    "CASE WHEN json_valid(candidate) "
+    "THEN json_extract(candidate, '$.source') IS NOT NULL ELSE 0 END"
+)
 
 # How many recorded inputs a call reads to build, extend or check a candidate: those recorded last.
 RECENT_INPUTS = 200
-# How many of the newest stored candidates a call reads, next to the promoted one.
+# How many of the newest stored tables a call reads, next to the newest model-written function and
+# the promoted candidate.
 RECENT_CANDIDATES = 5
 # The most rows read by a call that builds and checks nothing, however long the history is.
 ROWS_PER_CALL = 20
 # The most rows read by any call with `min_rows` up to RECENT_INPUTS: it reads the recent inputs a
 # few times, to score, build and check.
 MAX_ROWS_PER_CALL = ROWS_PER_CALL + 10 * RECENT_INPUTS
+
+# The error limits a caller may set above 0. The chance that a rule which is wrong more often than
+# its limit comes on is proven to stay below 5% for these only (see tests/test_error_limit.py).
+SMALLEST_LIMIT, LARGEST_LIMIT = 0.005, 0.3
+DEFAULT_ERROR_LIMIT = 0.05  # wherever a caller passes none
+LAST_CHECKS = 20  # the newest comparisons of a rule that is on, which may switch it off
+# The most writing calls a route may make until one of its model-written functions comes on.
+MAX_TRIES = 5
+# How many times as long the looks are, by the cap on writing tries. All tries together are then no
+# more likely to switch on a rule that is wrong as often as its limit than one try at the
+# unstretched looks (see tests/test_error_limit.py).
+_STRETCH = {
+    1: Fraction(1),
+    2: Fraction("1.2"),
+    3: Fraction("1.3"),
+    4: Fraction("1.35"),
+    5: Fraction("1.4"),
+}
+
+
+def error_limit_looks(error_limit: float, max_tries: int = 1) -> Tuple[Tuple[int, int], ...]:
+    """The four looks at an attempt of a model-written function: after so many comparisons, it comes
+    on with at most so many differences. Exact: `str` gives the decimal the developer wrote.
+    `max_tries`, 1 to 5, is the cap on the route's writing tries: a higher one makes every look
+    longer, rounded up, and leaves the allowed differences as they are."""
+    if max_tries not in _STRETCH:
+        raise ValueError(f"max_tries must be from 1 to {max(_STRETCH)}, not {max_tries!r}")
+    share = Fraction(str(error_limit))
+    return tuple(
+        (ceil(ceil(Fraction(comparisons) / share) * _STRETCH[max_tries]), allowed)
+        for comparisons, allowed in (("3.6", 0), ("5.7", 1), ("10.2", 3), ("15.3", 6))
+    )
+
+
+# Adds one ledger row to the attempt of its candidate, if that has one. `marks` holds the first
+# comparisons of the attempt while the rule is off, and its last LAST_CHECKS while it is on: "x" for
+# a difference, "." for a match. A canary comparison counts only while the rule is on.
+_IS_ON = (
+    "EXISTS (SELECT 1 FROM routes WHERE route = :route "
+    "AND :candidate IN (promoted_candidate, accepted_function))"
+)
+_ADD_TO_ATTEMPT = f"""UPDATE rule_attempts SET compared = compared + 1,
+    differed = differed + (:outcome IN ('diff', 'canary_diff')),
+    marks = CASE WHEN {_IS_ON}
+        THEN substr(marks || iif(:outcome IN ('diff', 'canary_diff'), 'x', '.'), -{LAST_CHECKS})
+        ELSE substr(marks || iif(:outcome = 'diff', 'x', '.'), 1,
+            {error_limit_looks(SMALLEST_LIMIT, MAX_TRIES)[-1][0]}) END
+    WHERE route = :route AND candidate = :candidate AND (:outcome IN ('match', 'diff')
+        OR (:outcome IN ('canary_match', 'canary_diff') AND {_IS_ON}))"""
 
 # The summaries of the record, one row at a time; NEW is the added row. Triggers run these
 # statements on each insert, by whatever version of this package, and `_summarize` runs the same
@@ -145,6 +202,7 @@ _SCHEMA = (
     ),
     "CREATE INDEX IF NOT EXISTS history_move ON history (route, from_stage, to_stage)",
     f"CREATE INDEX IF NOT EXISTS candidates_identity ON candidates (route, {_IDENTITY})",
+    f"CREATE INDEX IF NOT EXISTS candidates_kind ON candidates (route, {_IS_WRITTEN}, version)",
     # One row per validated input: its newest output, how often it was recorded (`seen`), how often
     # in a row with that output (`times`), the last different output before it, and the corpus ids
     # of its newest row and of its newest change of output.
@@ -181,7 +239,29 @@ _SCHEMA = (
         streak INTEGER NOT NULL,
         PRIMARY KEY (route, candidate, outcome)
     )""",
-    # Holds a row while the three summaries above agree with the record.
+    # The current attempt of each model-written function served with an error limit above 0.
+    """CREATE TABLE IF NOT EXISTS rule_attempts (
+        route TEXT NOT NULL,
+        candidate TEXT NOT NULL,
+        compared INTEGER NOT NULL DEFAULT 0,
+        differed INTEGER NOT NULL DEFAULT 0,
+        marks TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (route, candidate)
+    )""",
+    # The writing calls of each route since one of its model-written functions last came on. A route
+    # without a row made none; calls made before this table existed are not counted.
+    """CREATE TABLE IF NOT EXISTS writing_tries (
+        route TEXT PRIMARY KEY,
+        tries INTEGER NOT NULL
+    )""",
+    # Every writing call of each route; never reset. `earlier_unknown` is 1 for a route recorded
+    # before this table existed: it may have made more. A route without a row made none.
+    """CREATE TABLE IF NOT EXISTS writing_calls (
+        route TEXT PRIMARY KEY,
+        total INTEGER NOT NULL,
+        earlier_unknown INTEGER NOT NULL DEFAULT 0
+    )""",
+    # Holds a row while `answers`, `corpus_totals` and `outcomes` agree with the record.
     "CREATE TABLE IF NOT EXISTS summarized (id INTEGER PRIMARY KEY)",
     "CREATE TRIGGER IF NOT EXISTS corpus_added AFTER INSERT ON corpus WHEN NEW.validated <> 0 "
     f"BEGIN {'; '.join(_ADD_TO_CORPUS)}; END",
@@ -278,6 +358,25 @@ def _summarize(db: sqlite3.Connection, path: Path) -> None:
 # The default marks the rows of earlier versions, also those that one still running adds later.
 _HAS_CAUSE = "SELECT 1 FROM pragma_table_info('history') WHERE name = 'cause'"
 _ADD_CAUSE = f"ALTER TABLE history ADD COLUMN cause TEXT NOT NULL DEFAULT '{StageCause.UNRECORDED}'"
+# NULL in the rows of earlier versions, which did not record it.
+_HAS_KIND = "SELECT 1 FROM pragma_table_info('calls') WHERE name = 'crystal_kind'"
+_ADD_KIND = "ALTER TABLE calls ADD COLUMN crystal_kind TEXT"
+# 1 from a demotion by hand until a promotion by hand. Routes of earlier versions are not held.
+_HAS_HELD = "SELECT 1 FROM pragma_table_info('routes') WHERE name = 'held'"
+_ADD_HELD = "ALTER TABLE routes ADD COLUMN held INTEGER NOT NULL DEFAULT 0"
+# NULL in routes of earlier versions, where a promoted function took the table's place.
+_HAS_ACCEPTED = "SELECT 1 FROM pragma_table_info('routes') WHERE name = 'accepted_function'"
+_ADD_ACCEPTED = "ALTER TABLE routes ADD COLUMN accepted_function TEXT"
+# The limit above 0 a model-written function was last served with; NULL until the next call for
+# attempts of earlier versions.
+_HAS_LIMIT = "SELECT 1 FROM pragma_table_info('rule_attempts') WHERE name = 'error_limit'"
+_ADD_LIMIT = "ALTER TABLE rule_attempts ADD COLUMN error_limit REAL"
+_HAS_WRITING_CALLS = "SELECT 1 FROM sqlite_master WHERE name = 'writing_calls'"
+_ADD_EARLIER_ROUTES = (
+    "INSERT INTO writing_calls (route, total, earlier_unknown) "
+    "SELECT found.route, coalesce(tries, 0), 1 FROM (SELECT DISTINCT route FROM corpus) AS found "
+    "LEFT JOIN writing_tries ON writing_tries.route = found.route"
+)
 
 
 class StoreTooNew(sqlite3.DatabaseError):
@@ -299,7 +398,15 @@ def _has_current_shape(db: sqlite3.Connection) -> bool:
     NOT EXISTS on a file it cannot write, even when the trigger is there."""
     names = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
     return _SCHEMA_NAMES <= names and all(
-        db.execute(sql).fetchone() for sql in (_HAS_CAUSE, "SELECT 1 FROM summarized")
+        db.execute(sql).fetchone()
+        for sql in (
+            _HAS_CAUSE,
+            _HAS_KIND,
+            _HAS_HELD,
+            _HAS_ACCEPTED,
+            _HAS_LIMIT,
+            "SELECT 1 FROM summarized",
+        )
     )
 
 
@@ -330,10 +437,21 @@ def _upgrade(db: sqlite3.Connection, path: Path) -> None:
     with db:
         db.execute("BEGIN IMMEDIATE")
         _format_number(db, path)  # a newer version may have been first
+        counts_writing = db.execute(_HAS_WRITING_CALLS).fetchone() is not None
         for statement in _SCHEMA:
             db.execute(statement)
+        if not counts_writing:
+            db.execute(_ADD_EARLIER_ROUTES)
         if db.execute(_HAS_CAUSE).fetchone() is None:
             db.execute(_ADD_CAUSE)
+        if db.execute(_HAS_KIND).fetchone() is None:
+            db.execute(_ADD_KIND)
+        if db.execute(_HAS_HELD).fetchone() is None:
+            db.execute(_ADD_HELD)
+        if db.execute(_HAS_ACCEPTED).fetchone() is None:
+            db.execute(_ADD_ACCEPTED)
+        if db.execute(_HAS_LIMIT).fetchone() is None:
+            db.execute(_ADD_LIMIT)
         _summarize(db, path)
         db.execute(f"PRAGMA user_version = {STORE_FORMAT}")
 
@@ -384,6 +502,10 @@ class RouteState:
     # Per candidate identity ("" for none), the ledger row counts its last promotion used up.
     # None: it was promoted before counts were recorded, then demoted.
     spent_evidence: Dict[str, Optional[Dict[str, int]]] = field(default_factory=dict)
+    held: bool = False  # demoted by hand, so only a promotion by hand makes it SERVING again
+    # Crystal.identity of the model-written function that answers what a promoted table declines,
+    # while its own shadow window is clean.
+    accepted_function: Optional[str] = None
 
 
 class StoredCandidate(BaseModel):
@@ -395,6 +517,18 @@ class StoredCandidate(BaseModel):
     identity: str  # Crystal.identity when it was built
     table: Tuple[Tuple[str, str], ...]
     source: Optional[str] = None
+    # The recorded inputs the model saw; None for a table, or when they were not recorded.
+    shown: Optional[Tuple[str, ...]] = None
+
+
+@dataclass(frozen=True)
+class RuleAttempt:
+    """The comparisons of a model-written function since it was last switched off."""
+
+    compared: int
+    differed: int
+    marks: str  # see `_ADD_TO_ATTEMPT`
+    error_limit: Optional[float]  # last served with; None when an earlier version counted them
 
 
 @dataclass(frozen=True)
@@ -518,21 +652,31 @@ class StateStore:
     def load(self) -> None:
         loaded: Dict[str, RouteState] = {}
         if self._only is not None:
-            for stage, promoted in self._rows(
-                "SELECT stage, promoted_candidate FROM routes WHERE route = ?", self._only
+            for stage, promoted, held, accepted in self._rows(
+                "SELECT stage, promoted_candidate, held, accepted_function "
+                "FROM routes WHERE route = ?",
+                self._only,
             ):
                 loaded[self._only] = RouteState(
-                    route=self._only, stage=stage, promoted_candidate=promoted
+                    route=self._only,
+                    stage=stage,
+                    promoted_candidate=promoted,
+                    held=bool(held),
+                    accepted_function=accepted,
                 )
             self._routes = loaded
             return
         if self.path.exists():
             with self._reading() as db:
-                for route, stage, promoted in db.execute(
-                    "SELECT route, stage, promoted_candidate FROM routes"
+                for route, stage, promoted, held, accepted in db.execute(
+                    "SELECT route, stage, promoted_candidate, held, accepted_function FROM routes"
                 ):
                     loaded[route] = RouteState(
-                        route=route, stage=stage, promoted_candidate=promoted
+                        route=route,
+                        stage=stage,
+                        promoted_candidate=promoted,
+                        held=bool(held),
+                        accepted_function=accepted,
                     )
                 for route, ts, left, to, evidence, cause in db.execute(
                     "SELECT route, ts, from_stage, to_stage, evidence, cause "
@@ -676,6 +820,85 @@ class StateStore:
         )
         return {outcome: (total, streak) for outcome, total, streak in rows}
 
+    def rule_attempt(self, route: str, candidate: str) -> Optional[RuleAttempt]:
+        """None when the comparisons of `candidate` are not counted: it was never served with an
+        error limit above 0."""
+        rows = self._rows(
+            "SELECT compared, differed, marks, error_limit FROM rule_attempts "
+            "WHERE route = ? AND candidate = ?",
+            route,
+            candidate,
+        )
+        return RuleAttempt(*rows[0]) if rows else None
+
+    def open_attempt(self, route: str, candidate: str, error_limit: float) -> None:
+        """Open the attempt, or store the new limit of the one that is open."""
+        self._append(
+            "INSERT INTO rule_attempts (route, candidate, error_limit) VALUES (?, ?, ?) "
+            "ON CONFLICT (route, candidate) DO UPDATE SET error_limit = excluded.error_limit",
+            route,
+            candidate,
+            error_limit,
+        )
+
+    def restart_attempt(self, route: str, candidate: str) -> None:
+        self._append(
+            "UPDATE rule_attempts SET compared = 0, differed = 0, marks = '' "
+            "WHERE route = ? AND candidate = ?",
+            route,
+            candidate,
+        )
+
+    def start_checks(self, route: str, candidate: str) -> None:
+        """The rule comes on: from now on `marks` holds its last comparisons."""
+        self._append(
+            "UPDATE rule_attempts SET marks = '' WHERE route = ? AND candidate = ?",
+            route,
+            candidate,
+        )
+
+    def take_try(self, route: str) -> bool:
+        """Count one writing call, durably, before it is made. False, and nothing is counted, when
+        the route has made MAX_TRIES since a model-written function last came on."""
+        with self.transaction():
+            if not self.tries_left(route):
+                return False
+            for table, count in (("writing_tries", "tries"), ("writing_calls", "total")):
+                self._append(
+                    f"INSERT INTO {table} (route, {count}) VALUES (?, 1) "
+                    f"ON CONFLICT (route) DO UPDATE SET {count} = {count} + 1",
+                    route,
+                )
+            return True
+
+    def tries_left(self, route: str) -> int:
+        """The writing calls `take_try` still allows the route."""
+        rows = self._rows("SELECT tries FROM writing_tries WHERE route = ?", route)
+        return MAX_TRIES - (rows[0][0] if rows else 0)
+
+    def writing_calls(self, route: str) -> Tuple[int, bool]:
+        """Every writing call counted for the route, and whether earlier ones are unknown."""
+        rows = self._rows("SELECT total, earlier_unknown FROM writing_calls WHERE route = ?", route)
+        return (rows[0][0], bool(rows[0][1])) if rows else (0, False)
+
+    def model_calls(self, route: str) -> Optional[int]:
+        """The route's recorded calls that the model answered; None without any recorded call."""
+        rows = self._rows("SELECT sum(source = 'model') FROM calls WHERE route = ?", route)
+        return rows[0][0] if rows else None
+
+    def restart_tries(self, route: str) -> None:
+        """A model-written function comes on: the route may make MAX_TRIES writing calls again."""
+        self._append("DELETE FROM writing_tries WHERE route = ?", route)
+
+    def canary_matches(self, route: str, candidate: str) -> int:
+        rows = self._rows(
+            "SELECT count(*) FROM serving_ledger "
+            "WHERE route = ? AND candidate = ? AND outcome = 'canary_match'",
+            route,
+            candidate,
+        )
+        return int(rows[0][0]) if rows else 0
+
     def compared_candidates(self, route: str) -> List[str]:
         """Every candidate named by the route's shadow rows, sorted."""
         rows = self._rows("SELECT DISTINCT candidate FROM outcomes WHERE route = ?", route)
@@ -690,15 +913,24 @@ class StateStore:
 
     def append_ledger(self, ledger: str, route: str, ts: str, *fields: Optional[str]) -> None:
         """Add one row to the "shadow" or "serving" ledger; `fields` are the _LEDGER_FIELDS in
-        order. Durable when this returns, or when the surrounding transaction ends."""
+        order. The row and its count in `rule_attempts` are stored together. Durable when this
+        returns, or when the surrounding transaction ends."""
         columns = ("route", "ts", *_LEDGER_FIELDS)
-        self._append(
+        insert = (
             f"INSERT INTO {_LEDGERS[ledger]} ({', '.join(columns)}) "
-            f"VALUES ({', '.join('?' * len(columns))})",
-            route,
-            ts,
-            *fields,
+            f"VALUES ({', '.join('?' * len(columns))})"
         )
+        row = dict(zip(_LEDGER_FIELDS, fields))
+        counted = {"route": route, "candidate": row["candidate"], "outcome": row["outcome"]}
+        if self._db is not None:
+            self._db.execute(insert, (route, ts, *fields))
+            self._db.execute(_ADD_TO_ATTEMPT, counted)
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(insert, (route, ts, *fields))
+            db.execute(_ADD_TO_ATTEMPT, counted)
 
     def read_ledger(self, ledger: str, route: Optional[str] = None) -> List[Tuple[Any, ...]]:
         """(id, route, ts, *_LEDGER_FIELDS) of the ledger's rows, of one route or of all, in the
@@ -709,23 +941,32 @@ class StateStore:
         return self._rows(f"{sql} WHERE route = ? ORDER BY id", route, text=bytes)
 
     def append_call(
-        self, route: str, ts: str, source: str, latency_s: float, usage: Optional[str]
+        self,
+        route: str,
+        ts: str,
+        source: str,
+        latency_s: float,
+        usage: Optional[str],
+        crystal_kind: Optional[str],
     ) -> None:
         """Durable when this returns, or when the surrounding transaction ends."""
         self._append(
-            "INSERT INTO calls (route, ts, source, latency_s, usage) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO calls (route, ts, source, latency_s, usage, crystal_kind) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             route,
             ts,
             source,
             latency_s,
             usage,
+            crystal_kind,
         )
 
     def read_calls(self) -> List[Tuple[Any, ...]]:
-        """(id, route, ts, source, latency_s, usage) of every route's calls, in recorded order, for
-        `parse_rows`."""
+        """(id, route, ts, source, latency_s, usage, crystal_kind) of every route's calls, in
+        recorded order, for `parse_rows`."""
         return self._rows(
-            "SELECT id, route, ts, source, latency_s, usage FROM calls ORDER BY id", text=bytes
+            "SELECT id, route, ts, source, latency_s, usage, crystal_kind FROM calls ORDER BY id",
+            text=bytes,
         )
 
     def append_candidate(self, candidate: StoredCandidate) -> None:
@@ -746,21 +987,34 @@ class StateStore:
             ).fetchone()
         return version
 
+    def written_between(self, route: str, after: int, before: int) -> int:
+        """How many model-written functions are stored with a version between the two."""
+        rows = self._rows(
+            f"SELECT count(*) FROM candidates WHERE route = ? AND {_IS_WRITTEN} = 1 "
+            "AND version > ? AND version < ?",
+            route,
+            after,
+            before,
+        )
+        return rows[0][0] if rows else 0
+
     def read_candidates(self, route: str) -> List[StoredCandidate]:
         """The route's stored candidates, oldest first. An unreadable row is logged and
-        skipped. A store with `only` reads the RECENT_CANDIDATES newest and the promoted one."""
+        skipped. A store with `only` reads the RECENT_CANDIDATES newest tables, the newest
+        model-written function, the promoted candidate and the accepted function."""
         sql = "SELECT version, candidate FROM candidates WHERE route = ?"
         if self._only is None:
             rows = self._rows(f"{sql} ORDER BY version", route)
         else:
-            rows = self._rows(f"{sql} ORDER BY version DESC LIMIT ?", route, RECENT_CANDIDATES)
+            newest = f"{sql} AND {_IS_WRITTEN} = ? ORDER BY version DESC LIMIT ?"
+            rows = self._rows(newest, route, 0, RECENT_CANDIDATES)
+            rows += self._rows(newest, route, 1, 1)
             state = self.get_route(route)
-            if state is not None and state.promoted_candidate is not None:
+            named = () if state is None else (state.promoted_candidate, state.accepted_function)
+            for identity in filter(None, named):
                 # `+` makes SQLite use the identity index, not walk all versions in order.
                 rows += self._rows(
-                    f"{sql} AND {_IDENTITY} = ? ORDER BY +version DESC LIMIT 1",
-                    route,
-                    state.promoted_candidate,
+                    f"{sql} AND {_IDENTITY} = ? ORDER BY +version DESC LIMIT 1", route, identity
                 )
             rows = sorted(set(rows))
         found = []
@@ -824,6 +1078,14 @@ class StateStore:
         self._change(
             route, "UPDATE routes SET promoted_candidate = ? WHERE route = ?", identity, route
         ).promoted_candidate = identity
+
+    def set_held(self, route: str, held: bool) -> None:
+        self._change(route, "UPDATE routes SET held = ? WHERE route = ?", held, route).held = held
+
+    def set_accepted_function(self, route: str, identity: Optional[str]) -> None:
+        self._change(
+            route, "UPDATE routes SET accepted_function = ? WHERE route = ?", identity, route
+        ).accepted_function = identity
 
     def set_spent_evidence(
         self, route: str, candidate: str, counts: Optional[Dict[str, int]]

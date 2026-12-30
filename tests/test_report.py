@@ -8,6 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from ai_crystallization import (
+    CallRow,
     Crystal,
     CrystalMiss,
     CrystalRegistry,
@@ -17,9 +18,11 @@ from ai_crystallization import (
     Stage,
     TokenUsage,
     crystallization_report,
+    read_calls,
     render_report,
     serve,
 )
+from ai_crystallization.calls import append_call
 from ai_crystallization.state import StateStore
 
 pytestmark = pytest.mark.unit
@@ -185,3 +188,25 @@ def test_nothing_recorded_is_an_empty_report_and_writes_nothing(tmp_path):
     assert report == []
     assert render_report(report) == "No routes recorded."
     assert list(tmp_path.iterdir()) == []
+
+
+def test_each_source_is_named_with_the_count_of_its_call_rows(tmp_path):
+    path = _paths(tmp_path)["state_path"]
+    sources = (
+        [("r", "crystal", "table")] * 3
+        + [("r", "crystal", "model_written")] * 2
+        + [("r", "crystal", None)]
+        + [("r", "model", None)] * 4
+        + [("plain", "crystal", None)]
+    )
+    for key, source, kind in sources:
+        row = CallRow(ts=1.0, route_key=key, source=source, latency_s=0.5, crystal_kind=kind)
+        append_call(path, row)
+    assert [(r.route_key, r.source, r.crystal_kind) for r in read_calls(path)] == sources
+    plain, figures = crystallization_report(**_paths(tmp_path))
+    assert (plain.crystal_calls, plain.table_calls, plain.model_written_calls) == (1, None, None)
+    assert (figures.crystal_calls, figures.model_calls) == (6, 4)
+    assert (figures.table_calls, figures.model_written_calls) == (3, 2)
+    assert render_report([plain, figures]).splitlines()[-1] == (
+        "answers by source: r 3 table, 2 model-written function, 1 other crystal, 4 model"
+    )

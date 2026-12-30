@@ -18,7 +18,8 @@ from typing import Any
 import pytest
 
 import ai_crystallization
-from ai_crystallization import StageCause, StageChange
+from ai_crystallization import RouteStatus, Stage, StageCause, StageChange, cli
+from ai_crystallization.state import MAX_TRIES, error_limit_looks
 
 pytestmark = pytest.mark.unit
 
@@ -205,6 +206,24 @@ def test_only_public_names_are_used():
     called = {s.partition("(")[0].removeprefix("@") for s in spans if "(" in s or s[0] == "@"}
     assert called
     assert called <= public
+
+
+def test_the_stated_cap_and_look_counts_are_those_of_the_code():
+    # A measured run states its own counts, which are not the cap.
+    text = " ".join(README.replace(_section("Measured results"), "").split())
+    caps = re.findall(r"(\d+) (?:writing calls|writing tries|new tries)", text)
+    assert set(caps) == {str(MAX_TRIES)}
+    [percent] = re.findall(r"is (\d+)% by default \(`error_limit`\)", text)
+    looks = re.findall(r"(\d+) (?:comparisons without a difference|with at most (\d+))", text)
+    stated = tuple((int(count), int(allowed or 0)) for count, allowed in looks)
+    assert stated == error_limit_looks(int(percent) / 100, int(caps[0]))
+
+
+def test_the_status_words_for_a_rule_that_can_no_longer_come_on_are_those_printed():
+    route = RouteStatus("triage", Stage.SHADOWING, (), rule_failed=True, rewrite_possible=True)
+    printed = cli._status([route]).removeprefix("triage: shadowing, ").split("; ")
+    assert len(printed) == 2
+    assert [words for words in printed if f"`{words}`" not in README] == []
 
 
 def test_stated_python_version_is_the_supported_one():
