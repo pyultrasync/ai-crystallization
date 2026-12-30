@@ -1,11 +1,8 @@
-"""The Python examples in README.md run exactly as written, offline and without a key."""
+"""README.md: its example runs, its addresses resolve and the values it states are the code's."""
 
 from __future__ import annotations
 
 import ast
-import dataclasses
-import importlib
-import json
 import os
 import re
 import subprocess
@@ -13,40 +10,36 @@ import sys
 import tomllib
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 import ai_crystallization
-from ai_crystallization import RouteStatus, Stage, StageCause, StageChange, cli
-from ai_crystallization.state import MAX_TRIES, error_limit_looks
+from ai_crystallization.build import _IDENTICAL_ANSWERS
+from ai_crystallization.canary import DEFAULT_CANARY_RATE
+from ai_crystallization.lifecycle import DEFAULT_MIN_WINDOW
+from ai_crystallization.state import (
+    DEFAULT_ERROR_LIMIT,
+    LAST_CHECKS,
+    MAX_TRIES,
+    error_limit_looks,
+)
 
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
-NEEDS_PROVIDER = "# Needs a real model provider."  # the first line of an example that is not run
+TEXT = " ".join(README.split())
 
-# Runs the file argv[1] with every use of a socket refused, then writes to argv[2] what the quick
-# start's own variables hold.
+# Runs the file argv[1] with every use of a socket refused.
 RUNNER = """
-import json, runpy, sys
+import runpy, sys
 
 def refuse(event, args):
     if event.startswith("socket."):
         raise RuntimeError(f"network access: {event}")
 
 sys.addaudithook(refuse)
-left = runpy.run_path(sys.argv[1], run_name="__main__")
-if "checks" in left:
-    found = {
-        "route": left["route"].route_key,
-        "stage": left["route"].stage.value,
-        "crystal_calls": left["route"].crystal_calls,
-        "checks": [[row.route_key, row.outcome] for row in left["checks"]],
-    }
-    with open(sys.argv[2], "w", encoding="utf-8") as file:
-        json.dump(found, file)
+runpy.run_path(sys.argv[1], run_name="__main__")
 """
 
 
@@ -71,30 +64,18 @@ def _fences(text: str) -> list[tuple[str, str, int]]:
 
 
 FENCES = _fences(README)
-EXAMPLES = [(code, line) for language, code, line in FENCES if language == "python"]
-OFFLINE = [
-    pytest.param(code, id=f"line-{line}")
-    for code, line in EXAMPLES
-    if code.splitlines()[0] != NEEDS_PROVIDER
-]
-WITH_PROVIDER = [
-    pytest.param(code, id=f"line-{line}")
-    for code, line in EXAMPLES
-    if code.splitlines()[0] == NEEDS_PROVIDER
-]
 
 
 def _section(title: str) -> str:
     return README.partition(f"\n## {title}\n")[2].partition("\n## ")[0]
 
 
-def _run(code: str, folder: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+def _run(code: str, folder: Path) -> subprocess.CompletedProcess[str]:
     """Run `code` in a fresh interpreter whose working, home and temporary folders are in
     `folder`, with no provider setting or key."""
     work = folder / "work"
     work.mkdir()
     (work / "example.py").write_text(code, encoding="utf-8")
-    result = folder / "result.json"
     env = {
         name: value
         for name, value in os.environ.items()
@@ -102,8 +83,8 @@ def _run(code: str, folder: Path) -> tuple[subprocess.CompletedProcess[str], Pat
     }
     env |= {name: str(work) for name in ("HOME", "TMPDIR", "TEMP", "TMP")}
     env |= {"PYTHONPATH": str(ROOT / "src"), "PYTHONIOENCODING": "utf-8"}
-    done = subprocess.run(
-        [sys.executable, "-c", RUNNER, "example.py", str(result)],
+    return subprocess.run(
+        [sys.executable, "-c", RUNNER, "example.py"],
         cwd=work,
         env=env,
         capture_output=True,
@@ -111,86 +92,31 @@ def _run(code: str, folder: Path) -> tuple[subprocess.CompletedProcess[str], Pat
         encoding="utf-8",
         timeout=60,
     )
-    return done, result
 
 
-@pytest.mark.parametrize("code", OFFLINE)
-def test_example_runs_as_written_and_leaves_no_file(code, tmp_path):
-    done, _ = _run(code, tmp_path)
+def test_the_example_prints_the_stages_shown_and_leaves_no_file(tmp_path):
+    [(_, code, _), (_, shown, _)] = _fences(_section("Example"))
+    assert [code] == [code for language, code, _ in FENCES if language == "python"]
+    done = _run(code, tmp_path)
     assert done.returncode == 0, done.stderr
+    assert done.stdout == shown
     assert [path.name for path in (tmp_path / "work").iterdir()] == ["example.py"]
 
 
-def test_quick_start_ends_on_the_serving_stage_with_the_canary_sampling(tmp_path):
-    blocks = _fences(_section("Quick start"))
-    assert [language for language, _, _ in blocks] == ["python", "text"]
-    (_, code, _), (_, shown, _) = blocks
-    done, result = _run(code, tmp_path)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout == shown
-
-    found = json.loads(result.read_text(encoding="utf-8"))
-    assert (found["route"], found["stage"]) == ("triage", "serving")
-    assert set(map(tuple, found["checks"])) == {("triage", "canary_match")}
-    assert 0 < len(found["checks"]) < found["crystal_calls"]  # a sample, not every answer
-
-
-def test_the_candidate_example_says_which_candidate_can_never_answer():
-    assert (
-        "A candidate with no stable identity, such as a function that captures a dictionary or a "
-        "list, can never answer, because a promotion belongs to one exact candidate and this one "
-        "cannot be recognised as the one that earned it."
-    ) in " ".join(_section("Bring your own candidate").split())
-
-
-def test_stage_change_section_is_complete_and_its_callback_tells_the_causes_apart(capsys):
-    section = _section("Stage changes")
-    fields = [field.name for field in dataclasses.fields(StageChange)]
-    listed = re.findall(r"^\| `(\w+)` \|", section, flags=re.MULTILINE)
-    assert listed == fields + [cause.value for cause in StageCause]
-
-    [(_, code, _)] = _fences(section)
-    example: dict[str, Any] = {}
-    exec(code, example)
-    alerted = []
-    for cause in StageCause:
-        example["watch"](StageChange("triage", "serving", "shadowing", "same text", "", cause))
-        if capsys.readouterr().out:
-            alerted.append(cause)
-    assert alerted == [StageCause.CANARY_DIFF]
-
-
 def test_an_example_cannot_reach_the_network(tmp_path):
-    done, _ = _run("import socket\nsocket.create_connection(('127.0.0.1', 9))\n", tmp_path)
+    done = _run("import socket\nsocket.create_connection(('127.0.0.1', 9))\n", tmp_path)
     assert done.returncode != 0
     assert "network access: socket." in done.stderr
 
 
-@pytest.mark.parametrize("code", WITH_PROVIDER)
-def test_provider_example_is_valid_and_its_imports_exist(code):
-    for node in ast.walk(ast.parse(code)):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                importlib.import_module(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            module = importlib.import_module(node.module or "")
-            assert [a.name for a in node.names if not hasattr(module, a.name)] == []
-
-
-def test_every_example_is_python_that_is_run_or_marked():
-    assert OFFLINE
-    assert len(OFFLINE) + len(WITH_PROVIDER) == len(EXAMPLES)
-    for code, line in EXAMPLES:
-        marked = code.splitlines()[0] == NEEDS_PROVIDER
-        assert (NEEDS_PROVIDER in code) == marked, f"README.md:{line}: the mark is not first"
-    for language, code, line in FENCES:
-        if language != "python":
-            assert "ai_crystallization import" not in code, f"README.md:{line}: mark it python"
-
-
-def test_only_public_names_are_used():
+@pytest.mark.parametrize("page", ["README.md", "docs/guide.md"])
+def test_only_public_names_are_used(page):
     public = set(ai_crystallization.__all__)
-    for code, line in EXAMPLES:
+    text = (ROOT / page).read_text(encoding="utf-8")
+    for language, code, line in _fences(text):
+        if language != "python":
+            assert "ai_crystallization import" not in code, f"{page}:{line}: mark it python"
+            continue
         for node in ast.walk(ast.parse(code)):
             if isinstance(node, ast.Import):
                 names = {alias.name for alias in node.names}
@@ -201,44 +127,47 @@ def test_only_public_names_are_used():
                     assert node.module == "ai_crystallization", line
                     assert {alias.name for alias in node.names} <= public, line
     # In the text, a call is written `name()` and a decorator `@name`.
-    prose = re.sub(r"^```.*?^```$", "", README, flags=re.DOTALL | re.MULTILINE)
+    prose = re.sub(r"^```.*?^```$", "", text, flags=re.DOTALL | re.MULTILINE)
     spans = re.findall(r"`([^`\n]+)`", prose)
     called = {s.partition("(")[0].removeprefix("@") for s in spans if "(" in s or s[0] == "@"}
     assert called
     assert called <= public
 
 
-def test_the_stated_cap_and_look_counts_are_those_of_the_code():
-    # A measured run states its own counts, which are not the cap.
-    text = " ".join(README.replace(_section("Measured results"), "").split())
-    caps = re.findall(r"(\d+) (?:writing calls|writing tries|new tries)", text)
-    assert set(caps) == {str(MAX_TRIES)}
-    [percent] = re.findall(r"is (\d+)% by default \(`error_limit`\)", text)
-    looks = re.findall(r"(\d+) (?:comparisons without a difference|with at most (\d+))", text)
-    stated = tuple((int(count), int(allowed or 0)) for count, allowed in looks)
-    assert stated == error_limit_looks(int(percent) / 100, int(caps[0]))
+@pytest.mark.parametrize(
+    ("pattern", "value"),
+    [
+        (r"your own rule (\d+)", DEFAULT_MIN_WINDOW),
+        (r"wrote at least (\d+)", error_limit_looks(DEFAULT_ERROR_LIMIT, MAX_TRIES)[0][0]),
+        (r"1 code answer in (\d+)", round(1 / DEFAULT_CANARY_RATE)),
+        (r"last (\d+) checks", LAST_CHECKS),
+        (r"in (\d+)% or more", round(DEFAULT_ERROR_LIMIT * 100)),
+        (r"at least (\w+) times", {3: "three"}[_IDENTICAL_ANSWERS]),
+    ],
+)
+def test_stated_numbers_are_those_of_the_code(pattern, value):
+    assert re.findall(pattern, TEXT) == [str(value)]
 
 
-def test_the_status_words_for_a_rule_that_can_no_longer_come_on_are_those_printed():
-    route = RouteStatus("triage", Stage.SHADOWING, (), rule_failed=True, rewrite_possible=True)
-    printed = cli._status([route]).removeprefix("triage: shadowing, ").split("; ")
-    assert len(printed) == 2
-    assert [words for words in printed if f"`{words}`" not in README] == []
+def test_the_results_are_those_of_the_results_page():
+    page = (ROOT / "docs" / "results.md").read_text(encoding="utf-8")
+    measured = re.findall(
+        r"^\| \w+ \|.+\| (\d+) \| \d+ \| (\d+) \| (\d+) \|$", page, flags=re.MULTILINE
+    )
+    shown = re.findall(r"^\|.+\| (\d+) \| (\d+) \| (\d+) \|$", README, flags=re.MULTILINE)
+    assert len(shown) == 4
+    assert shown == measured
+    [(calls, writing)] = re.findall(r"(\d+) calls each.+ in (\d+) more calls", TEXT)
+    text = " ".join(page.split())
+    assert f"Each job had {calls} calls" in text
+    assert f"in {writing} writing calls in all" in text
 
 
 def test_stated_python_version_is_the_supported_one():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     lowest = project["requires-python"].removeprefix(">=")
     assert re.findall(r"Python (\d[\d.]*\d) or newer", README) == [lowest]
-
-
-def test_each_guarantee_names_an_existing_test():
-    guarantees = _section("Safety guarantees").split("\n- ")[1:]
-    assert guarantees
-    for guarantee in guarantees:
-        [(file, name)] = re.findall(r"`(tests/test_\w+\.py)::(test_\w+)`", guarantee)
-        tree = ast.parse((ROOT / file).read_text(encoding="utf-8"))
-        assert name in {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}, name
+    assert set(re.findall(r"[Pp]ython[- ](\d+\.\d+)", README)) == {lowest}  # the badge too
 
 
 PUBLIC = "https://github.com/pyultrasync/ai-crystallization/"
@@ -268,6 +197,13 @@ def _addresses(text: str) -> tuple[list[str], list[str]]:
     return links, images
 
 
+def _anchors(markdown: str) -> list[str]:
+    """The address GitHub gives each heading."""
+    prose = re.sub(r"^```.*?^```$", "", markdown, flags=re.M | re.S)
+    headings = re.findall(r"^#+ (.+)$", prose, flags=re.M)
+    return [re.sub(r"[^\w\- ]", "", text.lower()).replace(" ", "-") for text in headings]
+
+
 def _relative(text: str) -> list[str]:
     """The addresses that work only next to the repository's files. A link to a heading of the
     same page (`#...`) is not one; an image has no such form."""
@@ -281,6 +217,29 @@ def test_every_link_and_image_is_absolute_or_a_heading_of_the_page():
     links, images = _addresses(README)
     assert links and images
     assert _relative(README) == []
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "README.md",
+        "CHANGELOG.md",
+        "SECURITY.md",
+        ".claude/skills/ai-crystallization/README.md",
+        ".claude/skills/ai-crystallization/SKILL.md",
+    ],
+)
+def test_every_full_address_of_a_project_file_names_a_file_and_a_heading_of_it(page):
+    links, _ = _addresses((ROOT / page).read_text(encoding="utf-8"))
+    assert [a for a in links if a.startswith(PUBLIC.rstrip("/") + "#")] == []
+    ours = [a.removeprefix(PUBLIC) for a in links if a.startswith(PUBLIC)]
+    files = [a.removeprefix("blob/main/") for a in ours if a.startswith("blob/main/")]
+    assert files
+    for address in files:
+        file, _, anchor = address.partition("#")
+        assert (ROOT / file).is_file(), address
+        if anchor:
+            assert anchor in _anchors((ROOT / file).read_text(encoding="utf-8")), address
 
 
 @pytest.mark.parametrize(

@@ -40,4 +40,4 @@
 - `status` and `route_status()` count a route's writing calls beside its other model calls, and say
   when the newest written rule can no longer come on. `state.db` has two tables for this,
   `writing_tries` and `writing_calls`.
-- Measured on four small text jobs against a real model: see the README, "Four small text jobs".
+- Measured on four small text jobs against a real model: see [Four small text jobs](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/results.md#four-small-text-jobs).

@@ -277,9 +277,9 @@ def test_a_stage_this_version_does_not_know_hides_no_route(tmp_path, announced, 
     assert _stored(tmp_path, "later")[0] == word
 
 
-def test_the_readme_shows_every_command():
-    readme = (REPO / "README.md").read_text(encoding="utf-8")
-    shown = re.findall(r"^ai-crystallization (\w+)", readme, flags=re.MULTILINE)
+def test_the_guide_shows_every_command():
+    guide = (REPO / "docs" / "guide.md").read_text(encoding="utf-8")
+    shown = re.findall(r"^ai-crystallization (\w+)", guide, flags=re.MULTILINE)
     assert shown == [*COMMANDS, *ACTIONS, "loop"]
 
 

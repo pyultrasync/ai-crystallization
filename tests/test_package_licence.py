@@ -158,8 +158,8 @@ def test_every_stated_version_is_the_released_one(built):
             if package["name"] == "ai-crystallization"
         ],
         "plugin.json": [json.loads(read(f"{skill}/.claude-plugin/plugin.json"))["version"]],
-        "README.md": re.findall(
-            r"^Version (\d+\.\d+\.\d+)\. The library is young", read("README.md"), flags=re.M
+        "docs/guide.md": re.findall(
+            r"^Version (\d+\.\d+\.\d+)\. The library is young", read("docs/guide.md"), flags=re.M
         ),
         "SKILL.md": re.findall(
             r"^- Version (\d+\.\d+\.\d+)\. The API", read(f"{skill}/SKILL.md"), flags=re.M
