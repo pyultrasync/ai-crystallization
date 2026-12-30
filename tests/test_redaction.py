@@ -194,7 +194,8 @@ def test_lookup_built_from_redacted_rows_serves_and_records_a_contradiction_reda
 
 
 def hide_email(value):
-    """The README's redaction function."""
+    """The redaction function of the guide:
+    https://github.com/pyultrasync/ai-crystallization/blob/main/docs/guide.md#keep-sensitive-values-out-of-the-store"""
     if hasattr(value, "email"):
         value.email = "hidden"
     return value

@@ -29,7 +29,7 @@ answer in 10, and one mismatch gives it the job back.
   chat, free text or streaming.
 - If your inputs repeat, the library builds a lookup table by itself. If they seldom repeat, you
   bring your own code as described in
-  [Bring your own candidate](https://github.com/pyultrasync/ai-crystallization#bring-your-own-candidate).
+  [Bring your own candidate](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/guide.md#bring-your-own-candidate).
 - The check is a sample, so a wrong answer from code outside the sample is not noticed.
 - The library is young, and its API will change before 1.0.
 

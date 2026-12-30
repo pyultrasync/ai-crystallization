@@ -17,8 +17,10 @@ The latest release only. A fix ships as a new release commit on `main`; nothing 
 These are documented behaviours, not vulnerabilities. A way around one of them is worth a report.
 
 - **A model-written candidate runs inside your process.** Its source is limited to a short list of
-  Python features, but that is not a sandbox. The README says to read the stored source before you
-  restart your application. A candidate that gets past the listed limits is a vulnerability.
+  Python features, but that is not a sandbox. The
+  [known limits](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/safety.md#known-limits)
+  say to read the stored source before you restart your application. A candidate that gets past the
+  listed limits is a vulnerability.
 - **The store is plain text.** Inputs and answers are kept in `state.db` on your machine, redacted
   only if you supply a redaction function. An original value that reaches a stored row, a log line
   or a builder prompt in spite of a redaction function is a vulnerability.

@@ -12,7 +12,7 @@ itself after enough matches. About 1 answer in 10 is still checked against the f
 
 ## Use it when
 
-It is meant for jobs where each input has one right answer that code can work out from the input itself, such as putting a date, an amount or a reference number into a fixed format. So far we have shown this on a small set of dates and on four small text jobs, mostly made-up text: see [Measured results](#measured-results). Labelling and routing jobs are a poor fit: in our tests the model often did not give the same answer twice, and where it did, the rules it wrote still differed from it too often to take over, so most calls stayed with your function or with the table of answers it had already given.
+It is meant for jobs where each input has one right answer that code can work out from the input itself, such as putting a date, an amount or a reference number into a fixed format. So far we have shown this on a small set of dates and on four small text jobs, mostly made-up text: see [Measured results](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/results.md). Labelling and routing jobs are a poor fit: in our tests the model often did not give the same answer twice, and where it did, the rules it wrote still differed from it too often to take over, so most calls stayed with your function or with the table of answers it had already given.
 
 - The project is Python 3.12 or later and has a function that calls a model for a typed answer:
   pick a category, normalise a date, pull fields out of a form.
@@ -23,7 +23,7 @@ It is meant for jobs where each input has one right answer that code can work ou
     others. The canary, the library's sampled check, still compares about 1 in 10 of its answers.
   - **A plain rule or function could give the answer**, as with a date format, though inputs
     seldom repeat. Then nothing takes over by itself. It needs a candidate: one the user writes
-    (README "Bring your own candidate"), or one from the model-writing command, which calls a
+    ([Bring your own candidate](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/guide.md#bring-your-own-candidate)), or one from the model-writing command, which calls a
     model. That command is the user's to run, after the user's own yes, and never yours.
 
 ## Do not use it when
@@ -126,8 +126,8 @@ If the user wants one of these, give the command and let the user run it.
 Pass `redact=` to the decorator. The function gets a copy of the input, with one attribute per
 parameter, and a copy of the answer, with the one attribute `result`, and returns the redacted
 object, which must still fit the annotations. It may change the copy in place. If it raises,
-that input and answer are not stored. The README section "Keep sensitive values out of the store"
-has an example.
+that input and answer are not stored. The guide has an example under
+[Keep sensitive values out of the store](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/guide.md#keep-sensitive-values-out-of-the-store).
 
 - The store, the logs and the candidate then see the redacted values. The function still gets the
   original input and the caller the original answer.
