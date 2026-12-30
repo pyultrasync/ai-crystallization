@@ -105,6 +105,8 @@ class Crystal:
     version: int = INITIAL_VERSION  # assigned by CrystalRegistry.register, not by callers
     # The user's candidate when `impl` only adapts it, as under @crystallize. Else None.
     adapts: Callable[..., object] | None = None
+    # The recorded inputs the model saw when it wrote this candidate. None for any other candidate.
+    shown: tuple[str, ...] | None = None
 
     @property
     def identity(self) -> str | None:
@@ -126,18 +128,27 @@ def crystal_id(crystal: Crystal) -> str:
 @dataclass
 class CrystalRegistry:
     _crystals: dict[str, Crystal] = field(default_factory=dict)
+    # Per route, the model-written function that gathers its own evidence beside the current
+    # candidate.
+    _waiting: dict[str, Crystal] = field(default_factory=dict)
     # Highest version the store knows, per route opened with `reopen`.
     _stored: dict[str, int] = field(default_factory=dict)
-    # Per route, the last candidate checked with `admits` and the verdict.
-    _admitted: dict[str, tuple[Crystal, bool]] = field(default_factory=dict)
+    # Per route, and per place (True: waiting), the last candidate checked with `admits` and the
+    # verdict.
+    _admitted: dict[tuple[str, bool], tuple[Crystal, bool]] = field(default_factory=dict)
     # Per route, the promoted identity `open_candidates` could not load and the newest stored
     # version it saw.
     _unloadable: dict[str, tuple[str, int]] = field(default_factory=dict)
-    # Per route, the promoted identity last looked up and its crystal; None: it has no copy to run.
-    _promoted: dict[str, tuple[str, Crystal | None]] = field(default_factory=dict)
+    # Per route, and per place (True: accepted beside the table), the identity last looked up and
+    # its crystal; None: it has no copy to run.
+    _promoted: dict[tuple[str, bool], tuple[str, Crystal | None]] = field(default_factory=dict)
 
     def register(
-        self, crystal: Crystal, *, store: Callable[[Crystal], None] | None = None
+        self,
+        crystal: Crystal,
+        *,
+        store: Callable[[Crystal], None] | None = None,
+        waiting: bool = False,
     ) -> Crystal:
         """Make `crystal` the route's current candidate and return the stored, versioned copy.
 
@@ -156,6 +167,10 @@ class CrystalRegistry:
         A version only orders a route's candidates. A candidate registered by hand is not
         stored, so its number can name other code after a restart. Promotion and evidence go
         by `Crystal.identity`.
+
+        Only the library passes `waiting`: `crystal` then waits beside the current candidate and
+        does not replace it. A candidate registered by hand, so without `store`, displaces a
+        waiting function.
         """
         with callbacks_deferred(), _REGISTER_LOCK:  # `store` may commit a stage change
             current = self.current_version(crystal.route_key)
@@ -166,15 +181,26 @@ class CrystalRegistry:
             stored = replace(crystal, version=known + 1)
             if store is not None:
                 store(stored)
-            self._crystals[crystal.route_key] = stored
+            if store is None or crystal is self._waiting.get(crystal.route_key):
+                self._waiting.pop(crystal.route_key, None)
+            (self._waiting if waiting else self._crystals)[crystal.route_key] = stored
         return stored
 
-    def reopen(self, route_key: str, highest: int, crystal: Crystal | None) -> Crystal | None:
+    def reopen(
+        self,
+        route_key: str,
+        highest: int,
+        crystal: Crystal | None,
+        waiting: Crystal | None = None,
+    ) -> Crystal | None:
         """Continue a route from its store and return its current candidate: later versions are
-        above `highest`, and `crystal` keeps its version and becomes current if there is none."""
+        above `highest`, and `crystal` keeps its version and becomes current if there is none.
+        `waiting` likewise becomes the waiting function if there is none."""
         with _REGISTER_LOCK:
             if crystal is not None:
                 self._crystals.setdefault(route_key, crystal)
+            if waiting is not None:
+                self._waiting.setdefault(route_key, waiting)
             self._stored[route_key] = max(highest, self._stored.get(route_key, highest))
             return self._crystals.get(route_key)
 
@@ -194,18 +220,25 @@ class CrystalRegistry:
 
     def admits(self, crystal: Crystal, check: Callable[[], bool]) -> bool:
         """The verdict of `check` on `crystal`, which runs once per registered candidate."""
-        seen = self._admitted.get(crystal.route_key)
+        key = (crystal.route_key, crystal is self._waiting.get(crystal.route_key))
+        seen = self._admitted.get(key)
         if seen is None or seen[0] is not crystal:
-            seen = self._admitted[crystal.route_key] = (crystal, check())
+            seen = self._admitted[key] = (crystal, check())
         return seen[1]
 
     def promoted(
-        self, route_key: str, identity: str, load: Callable[[], Crystal | None]
+        self,
+        route_key: str,
+        identity: str,
+        load: Callable[[], Crystal | None],
+        beside: bool = False,
     ) -> Crystal | None:
-        """What `load` gives for the promoted `identity`; it runs once for each identity."""
-        seen = self._promoted.get(route_key)
+        """What `load` gives for the promoted `identity`; it runs once for each identity. `beside`
+        means the function accepted beside the promoted table."""
+        key = (route_key, beside)
+        seen = self._promoted.get(key)
         if seen is None or seen[0] != identity:
-            seen = self._promoted[route_key] = (identity, load())
+            seen = self._promoted[key] = (identity, load())
         return seen[1]
 
     def supersede(self, old: Crystal, new: Crystal) -> None:
@@ -213,6 +246,16 @@ class CrystalRegistry:
         with _REGISTER_LOCK:
             if self._crystals.get(old.route_key) is old:
                 self._crystals[old.route_key] = new
+
+    def waiting(self, route_key: str) -> Crystal | None:
+        """The model-written function that waits beside the route's current candidate."""
+        return self._waiting.get(route_key)
+
+    def adopt(self, crystal: Crystal) -> None:
+        """Make `crystal` current if it is the route's waiting function."""
+        with _REGISTER_LOCK:
+            if self._waiting.get(crystal.route_key) is crystal:
+                self._crystals[crystal.route_key] = self._waiting.pop(crystal.route_key)
 
     def get(self, route_key: str) -> Crystal | None:
         return self._crystals.get(route_key)

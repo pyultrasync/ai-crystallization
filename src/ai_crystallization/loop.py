@@ -26,7 +26,7 @@ from .canary import wait_for_comparisons
 from .corpus import read_corpus
 from .crystal import CrystalRegistry
 from .dispatch import serve
-from .generate import generate_candidate
+from .generate import _SYSTEM, generate_candidate
 from .lifecycle import DEFAULT_MIN_WINDOW, Stage, advance_persisted, shadow_window
 from .report import route_status
 from .routes import Route
@@ -86,7 +86,7 @@ def _stages(
     """Drive the route through the loop. Gives each stage of `_STAGES` and its findings once it is
     finished, and raises _Stopped if the route does not qualify for the next one."""
     crystals = CrystalRegistry()
-    ask = functools.partial(serve, route, state_path=state_path, crystals=crystals)
+    ask = functools.partial(serve, route, state_path=state_path, crystals=crystals, error_limit=0)
 
     # At least one call more than there are examples: the scout needs a repeated input.
     rows = max(_MIN_ROWS_DEFAULT, len(examples) + 1)
@@ -104,7 +104,9 @@ def _stages(
         store, route.key, Stage.RECORDED, ts=utc_text(time.time()), evidence=f"scout: {found}"
     )
 
-    generated = generate_candidate(route, state_path=state_path, crystals=crystals, model=model)
+    generated = generate_candidate(
+        route, state_path=state_path, crystals=crystals, model=model, error_limit=0, max_tries=1
+    )
     text = f"Candidate: {generated.outcome}. Checks: {generated.reason}."
     if generated.source_path is not None:
         source = generated.source_path.read_text(encoding="utf-8")
@@ -115,7 +117,13 @@ def _stages(
     advance_persisted(
         store, route.key, Stage.SCOUTED, ts=utc_text(time.time()), evidence="model-written"
     )
-    enter_shadow(route, state_path=state_path, crystals=crystals, ts=utc_text(time.time()))
+    enter_shadow(
+        route,
+        state_path=state_path,
+        crystals=crystals,
+        ts=utc_text(time.time()),
+        error_limit=0,
+    )
 
     # Inputs the candidate declines fill no window, so the number of calls is bounded here.
     for example in islice(cycle(examples), 2 * DEFAULT_MIN_WINDOW):
@@ -162,14 +170,15 @@ def run_loop(
     given = _read_inputs(inputs_path or SAMPLE_INPUTS)
     route = Route("loop", _Example, _Answer, given.task)
     examples = [_Example(text=text) for text in given.inputs]
-    calls = 0
+    calls = writing_calls = 0
 
     def counted(*, system: str, prompt: str) -> str | ModelReply:
         def attempt() -> str | ModelReply:
-            nonlocal calls
+            nonlocal calls, writing_calls
             if calls >= max_calls:
                 raise _Stopped(f"the limit of {max_calls} model calls was reached")
             calls += 1
+            writing_calls += system == _SYSTEM
             return model(system=system, prompt=prompt)
 
         try:
@@ -201,6 +210,7 @@ def run_loop(
                 f"Inputs: {inputs_path or source} ({len(examples)} inputs)",
                 f"Task: {given.task}",
                 f"Model calls: {calls} made, limit {max_calls}",
+                f"Writing calls: {writing_calls}, other model calls: {calls - writing_calls}",
                 f"Stages completed: {', '.join(done) or 'none'}",
                 f"Stages not reached: {', '.join(s for s in _STAGES if s not in done) or 'none'}",
                 *(f"## {stage.capitalize()}\n\n{text}" for stage, text in done.items()),

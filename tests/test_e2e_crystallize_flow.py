@@ -92,8 +92,9 @@ class App:
     def moves(self) -> list[tuple[str, str]]:
         return [(row.from_stage, row.to) for row in self.route_state().history]
 
-    def last_source(self) -> str:
-        return read_calls(self.state_path)[-1].source
+    def last_source(self) -> tuple[str, str | None]:
+        row = read_calls(self.state_path)[-1]
+        return row.source, row.crystal_kind
 
 
 def test_route_travels_the_whole_loop_on_evidence_alone(tmp_path):
@@ -119,7 +120,7 @@ def test_route_travels_the_whole_loop_on_evidence_alone(tmp_path):
 
     # Shadow and promote: the model still answers, and one match is a full window for a lookup.
     assert app.call() == "hello"
-    assert app.last_source() == "model"
+    assert app.last_source() == ("model", None)
     window = shadow_window(app.shadow, ROUTE.key)
     assert window.clean
     assert (window.matches, window.total, window.candidate) == (1, 1, built.identity)
@@ -132,13 +133,13 @@ def test_route_travels_the_whole_loop_on_evidence_alone(tmp_path):
     model.greeting = "changed"
     for _ in range(UNSAMPLED_CALLS):
         assert app.call() == "hello"
-        assert app.last_source() == "crystal"
+        assert app.last_source() == ("crystal", "table")
     assert model.calls == 21
     assert app.route_state().stage == "serving"
 
     # Demote: the canary samples this call and sees the model disagree.
     assert app.call() == "hello"
-    assert app.last_source() == "crystal"
+    assert app.last_source() == ("crystal", "table")
     assert model.calls == 22
     diff = read_ledger(app.shadow)[-1]
     assert (diff.outcome, diff.diff_fields, diff.candidate) == (
@@ -155,7 +156,7 @@ def test_route_travels_the_whole_loop_on_evidence_alone(tmp_path):
     model.greeting = "hello"
     for further in range(1, 26):
         assert app.call() == "hello"
-        assert app.last_source() == "model"
+        assert app.last_source() == ("model", None)
         assert model.calls == 22 + further
         assert read_ledger(app.shadow)[-1].outcome == "match"
         assert app.route_state().stage == "shadowing"

@@ -108,6 +108,7 @@ def test_the_sample_goes_through_every_stage(folder):
     assert _line(report, "Outcome") == "completed"
     assert "sample_inputs.json (12 inputs)" in _line(report, "Inputs")
     assert _line(report, "Model calls") == "41 made, limit 41"
+    assert _line(report, "Writing calls") == "1, other model calls: 40"
     assert _line(report, "Stages completed") == ", ".join(STAGES)
     assert _line(report, "Stages not reached") == "none"
     for text in (
@@ -142,6 +143,7 @@ def test_a_failed_call_is_retried_and_counted(folder, waits):
     result = run_loop(model, folder / "report.md", max_calls=60)
     assert (result.stopped, result.calls, model.calls) == (None, 44, 44)
     assert waits == [1.0] * 3
+    assert _line(result.report, "Writing calls") == "2, other model calls: 42"
 
 
 def test_a_retry_does_not_pass_the_limit(folder):

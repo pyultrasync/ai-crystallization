@@ -25,9 +25,19 @@
     is not stored): as SHADOWING. With `auto_advance` off, promote the replacement with
     demote_persisted, then advance_persisted.
 
+A model-written function has a place of its own beside a table of recorded answers, and before the
+first table is built (see `CrystalRegistry.waiting`). At every stage but RETIRED it is compared with
+each live answer the caller gets, in shadow rows of its own, written before those of the current
+candidate. It answers no call until its own window is accepted. Without a table it is then promoted.
+Beside a table it answers, on a SERVING route, what the promoted table declines, canary included. A
+canary diff of such an answer demotes nothing; a route that redacts has one place; the `error_limit`
+lets a model-written function differ now and then and gives it a new attempt after it was stopped
+(see `serve`); at limit 0 one shadow row of a diff silences the function for good.
+
 Every answered call, at every stage, also writes one row to the call ledger, a table of the store
-(see `calls.py`): the source of the returned answer, its latency and the token usage the model or
-live function reported, if any. A call that raises writes none.
+(see `calls.py`): the source of the returned answer, the kind of the built candidate that gave it
+(if one did), its latency and the token usage the model or live function reported, if any. A call
+that raises writes none.
 
 A route with no persisted state is RECORDED, the stage every route starts on. A
 SERVING route with no recorded promoted candidate, as in state files written before it was
@@ -90,6 +100,7 @@ from .agent import ModelCallable, serve_route
 from .announcements import StageCallback, StageCause
 from .build import (
     _HAS_CANDIDATE,
+    _is_built,
     is_contradicted_lookup,
     is_lookup,
     is_older_build,
@@ -104,11 +115,18 @@ from .canary import DEFAULT_CANARY_RATE, canary_compare, run_in_background
 from .conformance import conforms
 from .corpus import CorpusRecorder
 from .crystal import Crystal, CrystalMiss, CrystalRegistry, crystal_id
-from .lifecycle import Stage, demote_persisted
+from .lifecycle import (
+    Stage,
+    by_looks,
+    demote_persisted,
+    open_attempt,
+    rule_answers,
+    switch_off_rule,
+)
 from .routes import Route
 from .scout import _MIN_ROWS_DEFAULT
 from .shadow import ShadowRow, _compare, _recorded_json, append_row_or_log, serve_with_shadow
-from .state import StateStore, utc_text
+from .state import DEFAULT_ERROR_LIMIT, LARGEST_LIMIT, SMALLEST_LIMIT, StateStore, utc_text
 
 __all__ = ["serve"]
 
@@ -122,14 +140,29 @@ _unstable: dict[tuple[Path, str], Callable[..., object]] = {}
 _WARNED_LOCK = threading.Lock()
 
 
+def check_error_limit(error_limit: float) -> float:
+    if (
+        isinstance(error_limit, bool)
+        or not isinstance(error_limit, (int, float))
+        or not (error_limit == 0 or SMALLEST_LIMIT <= error_limit <= LARGEST_LIMIT)
+    ):
+        raise ValueError(
+            f"error_limit must be 0 or a number from {SMALLEST_LIMIT} to {LARGEST_LIMIT}, "
+            f"not {error_limit!r}"
+        )
+    return error_limit
+
+
 def _check_settings(
     canary_rate: float,
     canary_rng: Callable[[], float],
     min_window: int | None,
     min_rows: int,
     on_stage_change: StageCallback | None = None,
+    error_limit: float = DEFAULT_ERROR_LIMIT,
 ) -> None:
     """Refuse a bad per-call setting. serve and crystallize both call this first."""
+    check_error_limit(error_limit)
     if (
         isinstance(canary_rate, bool)
         or not isinstance(canary_rate, (int, float))
@@ -178,6 +211,42 @@ def _load_promoted(
         return load_promoted(route, promoted, store, crystals)
     except (OSError, sqlite3.Error):  # tried again on the next call
         _log.exception("the promoted candidate of route %r could not be read", route.key)
+        return None
+
+
+def _count_comparisons(
+    state_path: Path, route_key: str, candidates: set[str | None], error_limit: float
+) -> None:
+    """Above limit 0, count the comparisons of the model-written functions among `candidates` and of
+    the accepted one, from this call on."""
+    if not error_limit:
+        return
+    try:
+        store = StateStore(state_path, only=route_key)
+        store.load()
+        state = store.get_route(route_key)
+        for candidate in candidates | {None if state is None else state.accepted_function}:
+            if candidate is not None and by_looks(candidate, error_limit):
+                open_attempt(store, route_key, candidate, error_limit)
+    except (OSError, sqlite3.Error):  # tried again on the next call
+        _log.exception("the comparisons of route %r could not be counted", route_key)
+
+
+def _load_accepted(
+    route: Route, state_path: Path, crystals: CrystalRegistry, error_limit: float
+) -> Crystal | None:
+    """The function accepted beside the table. At limit 0, None once any comparison went against it:
+    that shadow row stays, so it never answers again. Above 0, see `rule_answers`."""
+    try:
+        store = StateStore(state_path, only=route.key)
+        store.load()
+        state = store.get_route(route.key)
+        accepted = None if state is None else state.accepted_function
+        if accepted is None or not rule_answers(store, route.key, accepted, error_limit):
+            return None
+        return load_promoted(route, accepted, store, crystals, beside=True)
+    except (OSError, sqlite3.Error):  # tried again on the next call
+        _log.exception("the accepted function of route %r could not be read", route.key)
         return None
 
 
@@ -319,6 +388,7 @@ def serve(
     min_window: int | None = None,
     min_rows: int = _MIN_ROWS_DEFAULT,
     on_stage_change: StageCallback | None = None,
+    error_limit: float = DEFAULT_ERROR_LIMIT,
 ) -> BaseModel:
     """Serve one route call as its persisted stage requires.
 
@@ -346,7 +416,7 @@ def serve(
     Threads and processes on one machine may share `state_path`, a SQLite file: each transition is
     committed once, and a caller that comes second continues from the stored state.
 
-    Four settings, each governing this call only and none of them stored:
+    Five settings, each governing this call only and none of them stored:
 
     - `canary_rate` (default 0.1; above 0, at most 1): the share of crystal answers the canary
       compares.
@@ -361,6 +431,13 @@ def serve(
       route that does not redact, rows of inputs with two answers do not count.
       It also needs one input recorded twice, and the lookup it builds holds only inputs with
       three identical recorded answers, whatever `min_rows` is.
+    - `error_limit` (default 0.05; 0, or from 0.005 to 0.3): the share of its answers in which a
+      model-written function may differ from the live one. At 0 one difference stops it for good.
+      Above 0 it is judged at four looks, at 5% after 101, 160, 286 and 429 comparisons, and comes
+      on at the first with at most 0, 1, 3 and 6 differences; `min_window` has no effect on it. It
+      is switched off when more than that share of its last 20 comparisons differ, and then starts
+      again at zero. An answer that raises or does not fit the schema blocks it at every limit.
+      Tables of recorded answers and candidates registered by hand are not affected.
 
     With `route.redact`, only what that function makes of the input is stored or given to a
     crystal, and records go under `route.key`, which then ends in `:redacted`. If it fails on the
@@ -403,6 +480,7 @@ def serve(
         min_window=min_window,
         min_rows=min_rows,
         on_stage_change=on_stage_change,
+        error_limit=error_limit,
     )
     try:
         return _run_blocking(call)
@@ -429,6 +507,7 @@ async def _serve(
     min_window: int | None,
     min_rows: int,
     on_stage_change: StageCallback | None,
+    error_limit: float,
 ) -> BaseModel:
     """The one body behind `serve()` and behind an async function decorated with `@crystallize`.
 
@@ -436,7 +515,7 @@ async def _serve(
     coroutine to its end on a background thread. There `live` gets a copy of `payload`, and
     everywhere else `payload` itself.
     """
-    _check_settings(canary_rate, canary_rng, min_window, min_rows, on_stage_change)
+    _check_settings(canary_rate, canary_rng, min_window, min_rows, on_stage_change, error_limit)
     corpus = CorpusRecorder(state_path, clock=lambda: utc_text(now()))
     started = answered = timer()
     reported: list[TokenUsage] = []
@@ -465,8 +544,16 @@ async def _serve(
             if reported
             else None
         )
+        kind: Literal["table", "model_written"] | None = None
+        if source == "crystal" and answering is not None and _is_built(answering):
+            kind = "table" if is_lookup(answering) else "model_written"
         row = CallRow(
-            ts=now(), route_key=route.key, source=source, latency_s=answered - started, usage=usage
+            ts=now(),
+            route_key=route.key,
+            source=source,
+            latency_s=answered - started,
+            usage=usage,
+            crystal_kind=kind,
         )
         try:
             append_call(state_path, row)
@@ -530,12 +617,18 @@ async def _serve(
             return None
 
     def demote_contradicted(key: str) -> None:
+        if answerer is not None and by_looks(answerer, error_limit):
+            store = StateStore(state_path, on_stage_change, only=key)
+            switch_off_rule(store, key, answerer, error_limit, ts=utc_text(now()))
+            return
+        if answerer != promoted:
+            return  # the accepted function: its diff row silences it, and the table keeps serving
         contradiction = None
         if answering is not None and is_lookup(answering):
             if unproven and crystal is not None:
                 # Checked before the row below exists: a waiting replacement is judged by its own
                 # shadow rows, not by the contradiction of the candidate it replaces.
-                may_shadow(route, crystal, crystals, state_path=state_path)
+                may_shadow(route, crystal, crystals, state_path=state_path, error_limit=error_limit)
             said = _recorded_json(canary_answers[-1])
             if asked is not None and said is not None:
                 contradiction = (corpus.clock(), asked, said)
@@ -550,7 +643,7 @@ async def _serve(
                 given,
                 rng=lambda: 0.0,  # sampled already
                 now=now,
-                identity=promoted,
+                identity=answerer,
                 input_json=asked,
                 ledger_path=state_path,
                 demote_route=demote_contradicted,
@@ -599,6 +692,7 @@ async def _serve(
                 min_rows=min_rows,
                 on_stage_change=on_stage_change,
                 input_json=_recorded_json(seen),
+                error_limit=error_limit,
             )
 
     found: tuple[Stage, str | None] | None
@@ -615,10 +709,14 @@ async def _serve(
         record("model")
         return answer
     stage, promoted = found
+    answerer = promoted  # on a SERVING route, the identity of the crystal asked last
     if crystals.get(route.key) is None and (
         stage in _HAS_CANDIDATE or not crystals.reopened(route.key)
     ):
         _open_candidates(route, state_path, crystals, auto_advance)
+    written = crystals.waiting(route.key)
+    if stage is Stage.SERVING and written is not None and written.identity == promoted:
+        crystals.adopt(written)  # promoted by another process, or by hand
     crystal = crystals.get(route.key)  # read once: the candidate checked is the one that runs
     identity = None if crystal is None else crystal.identity
     if crystal is not None and identity is None:
@@ -635,9 +733,35 @@ async def _serve(
             crystals.supersede(crystal, answering)
             unproven = False
 
-    async def shadowed_answer() -> BaseModel:
-        admitted = crystal is None or may_shadow(route, crystal, crystals, state_path=state_path)
+    waiting = crystals.waiting(route.key)
+    _count_comparisons(
+        state_path,
+        route.key,
+        {promoted, identity, None if waiting is None else waiting.identity},
+        error_limit,
+    )
+
+    async def model_answer() -> BaseModel:
+        """The live answer, compared with the waiting function. The current candidate's row comes
+        after this one, so `shadow_window` stays that candidate's."""
         answer = await checked_answer()
+        function = crystals.waiting(route.key)
+        if keep and function is not None and function.identity not in (promoted, answerer):
+            serve_with_shadow(
+                route,
+                seen,
+                CrystalRegistry({route.key: function}),
+                state_path,
+                live_fn=lambda _: answer,
+                now=now,
+            )
+        return answer
+
+    async def shadowed_answer() -> BaseModel:
+        admitted = crystal is None or may_shadow(
+            route, crystal, crystals, state_path=state_path, error_limit=error_limit
+        )
+        answer = await model_answer()
         if keep:
             serve_with_shadow(
                 replace(route, redact=None),  # both sides are redacted already
@@ -664,6 +788,12 @@ async def _serve(
     if stage is Stage.SERVING:
         asked = _recorded_json(seen)  # before the crystal runs, so it cannot change the record
         result = _try_crystal(route, seen, answering, now)
+        if isinstance(result, ShadowRow) and answering is not None and is_lookup(answering):
+            function = _load_accepted(route, state_path, crystals, error_limit)
+            if function is not None:
+                append_row_or_log(state_path, result, "serving")  # the table's
+                answering, answerer = function, function.identity
+                result = _try_crystal(route, seen, function, now)
         if not isinstance(result, ShadowRow):
             answered = timer()
             draw = canary_rng()
@@ -678,7 +808,7 @@ async def _serve(
                     log_lost_comparison(exc)
             return result
         append_row_or_log(state_path, result, "serving")
-    answer = await (shadowed_answer() if unproven else checked_answer())
+    answer = await (shadowed_answer() if unproven else model_answer())
     if keep:
         given, said = seen.model_dump_json(), answer.model_dump_json()
         try:

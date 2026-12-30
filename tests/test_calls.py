@@ -16,10 +16,12 @@ from ai_crystallization import (
     Route,
     Stage,
     TokenUsage,
+    crystallization_report,
     crystallize,
     read_calls,
     read_corpus,
     read_ledger,
+    render_report,
     serve,
 )
 from ai_crystallization.calls import append_call
@@ -114,6 +116,7 @@ def test_crystal_served_call_records_the_crystal_and_its_latency(h):
     h.stage(Stage.SERVING)
     assert h.serve() is CRYSTAL
     assert h.rows() == [(1.0, "greet", "crystal", CRYSTAL_S)]
+    assert [row.crystal_kind for row in read_calls(h.calls_path)] == [None]  # registered by hand
     assert read_corpus("greet", h.root / "state.db") == []  # never a scout example
     assert read_ledger(h.root / "state.db") == []  # never promotion evidence
 
@@ -174,7 +177,7 @@ def test_rows_read_back_equal_in_append_order_from_the_store_alone(tmp_path):
     zero = TokenUsage(input_tokens=0, output_tokens=0)
     rows = [  # the clock goes back and ties
         CallRow(ts=1766500000.25, route_key="a", source="model", latency_s=0.1, usage=zero),
-        CallRow(ts=1.0, route_key="b", source="crystal", latency_s=0.5),
+        CallRow(ts=1.0, route_key="b", source="crystal", latency_s=0.5, crystal_kind="table"),
         CallRow(ts=1.0, route_key="a", source="crystal", latency_s=0.25),
         CallRow(ts=2.0, route_key="b", source="model", latency_s=2.0),
     ]
@@ -204,6 +207,7 @@ def test_served_call_is_stored_with_utc_text_and_no_call_file(h, stage):
         ("source", "TEXT"),
         ("latency_s", "REAL"),
         ("usage", "TEXT"),
+        ("crystal_kind", "TEXT"),
     ]
     assert ts == utc_text(1.0) == "1970-01-01T00:00:01.000000+00:00"
     assert [p.name for p in h.root.iterdir()] == ["state.db"]
@@ -229,3 +233,26 @@ def test_call_file_of_an_earlier_version_is_neither_read_nor_changed(h):
     h.serve()
     assert h.rows() == [(1.0, "greet", "model", LIVE_S)]
     assert old.read_text() == line
+
+
+def test_rows_from_before_the_kind_was_recorded_load_and_are_reported_without_one(tmp_path):
+    path = tmp_path / "state.db"
+    old = [
+        CallRow(ts=1.0, route_key="a", source="model", latency_s=2.0),
+        CallRow(ts=2.0, route_key="a", source="crystal", latency_s=0.5),
+    ]
+    for row in old:
+        append_call(path, row)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE calls DROP COLUMN crystal_kind")
+    assert read_calls(path) == old
+    report = crystallization_report(state_path=path)
+    [figures] = report
+    assert (figures.crystal_calls, figures.model_calls, figures.unreadable_rows) == (1, 1, 0)
+    assert (figures.table_calls, figures.model_written_calls) == (None, None)
+    assert "answers by source" not in render_report(report)
+    new = CallRow(
+        ts=3.0, route_key="a", source="crystal", latency_s=0.5, crystal_kind="model_written"
+    )
+    append_call(path, new)
+    assert read_calls(path) == [*old, new]

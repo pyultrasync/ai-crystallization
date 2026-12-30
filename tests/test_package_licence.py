@@ -164,11 +164,11 @@ def test_every_stated_version_is_the_released_one(built):
         "SKILL.md": re.findall(
             r"^- Version (\d+\.\d+\.\d+)\. The API", read(f"{skill}/SKILL.md"), flags=re.M
         ),
-        "CHANGELOG.md": re.findall(r"^## (.+)$", read("CHANGELOG.md"), flags=re.M)[:1],
+        "CHANGELOG.md": re.findall(r"^## (\d.+)$", read("CHANGELOG.md"), flags=re.M),
         "wheel": [wheel_metadata["Version"]],
         "sdist": [sdist_metadata["Version"]],
     }
-    assert stated == {place: ["0.2.0"] for place in stated}
+    assert stated == {place: ["0.3.0"] for place in stated}
 
 
 def test_the_source_distribution_holds_only_the_allowed_files(built):

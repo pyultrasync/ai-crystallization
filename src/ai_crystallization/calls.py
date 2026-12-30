@@ -37,6 +37,9 @@ class CallRow(BaseModel):
     latency_s: float
     # Summed over the model calls behind the answer; None when none of them reported usage.
     usage: TokenUsage | None = None
+    # Which built candidate answered: the table of recorded inputs or a model-written function. None
+    # for the model, for a candidate registered by hand and in rows of earlier versions.
+    crystal_kind: Literal["table", "model_written"] | None = None
 
 
 # The usage list of the live function running in this context; None outside one.
@@ -80,6 +83,7 @@ def append_call(store_path: Path, row: CallRow) -> None:
         row.source,
         row.latency_s,
         None if row.usage is None else row.usage.model_dump_json(),
+        row.crystal_kind,
     )
 
 
@@ -95,6 +99,7 @@ def read_calls(store_path: Path, *, unreadable: Counter[str] | None = None) -> l
         source: Literal["model", "crystal"],
         latency_s: float,
         usage: str | None,
+        crystal_kind: Literal["table", "model_written"] | None,
     ) -> CallRow:
         return CallRow(
             ts=datetime.fromisoformat(ts).timestamp(),
@@ -102,6 +107,7 @@ def read_calls(store_path: Path, *, unreadable: Counter[str] | None = None) -> l
             source=source,
             latency_s=latency_s,
             usage=None if usage is None else TokenUsage.model_validate_json(usage),
+            crystal_kind=crystal_kind,
         )
 
     rows = StateStore(store_path, read_only=True).read_calls()

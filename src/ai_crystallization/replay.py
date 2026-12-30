@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal
 
 from pydantic import BaseModel, ValidationError
@@ -17,6 +18,7 @@ from .corpus import CorpusRow
 from .crystal import Crystal, CrystalMiss
 from .routes import Route
 from .shadow import _compare, _recorded_json
+from .state import DEFAULT_ERROR_LIMIT
 
 __all__ = ["ReplayMismatch", "ReplayResult", "replay_corpus"]
 
@@ -43,11 +45,12 @@ class ReplayResult:
     declined: int  # it raised CrystalMiss
     unreplayable: int  # the recorded input does not reload as it was recorded; not run
     mismatches: tuple[ReplayMismatch, ...]  # one per input and recorded output not reproduced
+    allowed: int = 0  # so many mismatches do not fail it
 
     @property
     def reason(self) -> Literal["mismatch", "empty_corpus", "nothing_answered"] | None:
         """Why the candidate fails, or None when it passes."""
-        if self.mismatches:
+        if len(self.mismatches) > self.allowed:
             return "mismatch"
         if self.answered:
             return None
@@ -117,13 +120,23 @@ def _judge(
     return ReplayMismatch(input_json, output_json, _text(answer), kind, tuple(diff))
 
 
-def replay_corpus(route: Route, crystal: Crystal, rows: Iterable[CorpusRow]) -> ReplayResult:
+def replay_corpus(
+    route: Route,
+    crystal: Crystal,
+    rows: Iterable[CorpusRow],
+    error_limit: float = DEFAULT_ERROR_LIMIT,
+) -> ReplayResult:
     """Run the route's validated `rows` (see `read_corpus`) through `crystal`.
 
     It passes when nothing differs from the record and at least one input was answered.
     CrystalMiss is a decline. Any other exception is a mismatch and does not escape. Rows that
     are not validated, or belong to another route, are ignored. An input recorded with two
     outputs fails a candidate that answers it.
+
+    An `error_limit` above 0 applies only to a candidate that names the inputs its model was
+    `shown`. Inputs recorded with two outputs are then left out, and that share of the inputs it
+    answered without having been shown them may differ from the record. A difference on a shown
+    input, or an answer that raised, is malformed or cannot be confirmed, allows none.
 
     The candidate must return `output_schema` instances, so the plain-value candidates of
     `@crystallize` are not covered.
@@ -132,7 +145,11 @@ def replay_corpus(route: Route, crystal: Crystal, rows: Iterable[CorpusRow]) -> 
     for row in rows:
         if row.validated and row.route_key == route.key:
             outputs.setdefault(row.input_json, {})[row.output_json] = None
-    answered = declined = unreplayable = 0
+    shown = crystal.shown
+    if error_limit and shown is not None:
+        outputs = {given: said for given, said in outputs.items() if len(said) == 1}
+    seen = frozenset(shown or ())
+    answered = declined = unreplayable = unseen = 0
     mismatches: list[ReplayMismatch] = []
     for input_json, recorded in outputs.items():
         payload = _reload(input_json, route.input_schema)
@@ -150,6 +167,12 @@ def replay_corpus(route: Route, crystal: Crystal, rows: Iterable[CorpusRow]) -> 
             ]
             continue
         answered += 1
+        unseen += input_json not in seen
         judged = (_judge(route, answer, input_json, output) for output in recorded)
         mismatches += [found for found in judged if found is not None]
-    return ReplayResult(route.key, answered, declined, unreplayable, tuple(mismatches))
+    allowed = 0
+    if shown is not None and all(
+        found.kind == "different" and found.input_json not in seen for found in mismatches
+    ):
+        allowed = int(Fraction(str(error_limit)) * unseen)
+    return ReplayResult(route.key, answered, declined, unreplayable, tuple(mismatches), allowed)

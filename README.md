@@ -29,9 +29,9 @@ It is for developers who already have a Python function that calls a model for a
 pick a category, normalise a date, pull three fields out of a form. You add one decorator. There is
 no agent framework, and the callers of your function do not change.
 
-By itself, with only `@crystallize` or `serve()`, the library builds one thing: a checked lookup table that answers inputs it has already recorded, which is close to a cache. What it adds to a cache is the checking: code answers only after its answers matched your function's on real calls, every call is logged with who answered it, and about 1 code answer in 10 is still compared with your function. One disagreement there drops that input from the table, or takes a rule you registered out of service, with no step from you. One command, `demote`, hands the job back to your function at once, until its code has matched your function again on fresh calls, and `retire` does so for good. Answers already given stay given. Code that answers an input it has never seen comes only from a step you take yourself: you write a rule and register it, or you call `generate_candidate()`, which is the one step that asks a model to write a function, and it never runs unless you call it. In this version a promoted function, yours or one a model wrote, replaces the table of recorded inputs: an input that function declines goes to your function or model, even when its answer is on record.
+By itself, with only `@crystallize` or `serve()`, the library builds one thing: a checked lookup table that answers inputs it has already recorded, which is close to a cache. What it adds to a cache is the checking: code answers only after its answers matched your function's on real calls, every call is logged with who answered it, and about 1 code answer in 10 is still compared with your function. One disagreement there drops that input from the table, or takes a rule you registered out of service, with no step from you. One command, `demote`, hands the job back to your function at once, until you promote its code by hand, and `retire` does so for good. Answers already given stay given. Code that answers an input it has never seen comes only from a step you take yourself: you write a rule and register it, or you call `generate_candidate()`, which is the one step that asks a model to write a function, and it never runs unless you call it. On a route that has both, the table answers first, a function a model wrote answers what the table declines once it has passed a look of its own, and your function or model answers the rest. A rule you register replaces the table of recorded inputs: an input that rule declines goes to your function or model, even when its answer is on record.
 
-It is meant for jobs where each input has one right answer that code can work out from the input itself, such as putting a date, an amount or a reference number into a fixed format. So far we have shown this only on a small set of dates. Labelling and routing jobs are a poor fit: in our tests the model often did not give the same answer twice, and where it did, the rules it wrote still differed from it too often to take over, so most calls stayed with your function or with the table of answers it had already given.
+It is meant for jobs where each input has one right answer that code can work out from the input itself, such as putting a date, an amount or a reference number into a fixed format. So far we have shown this on a small set of dates and on four small text jobs, mostly made-up text: see [Measured results](#measured-results). Labelling and routing jobs are a poor fit: in our tests the model often did not give the same answer twice, and where it did, the rules it wrote still differed from it too often to take over, so most calls stayed with your function or with the table of answers it had already given.
 
 It suits a function that gives the same answer when an input repeats. It is not a way to save
 model calls: a simple cache does that as well or better. See
@@ -84,8 +84,9 @@ compared by the canary: 4, outcomes: ['canary_match']
 The function answered the first 10 calls while a candidate was built and compared with it. The
 candidate, now called the *crystal*, answered the next 6, and the *canary* checked 4 of those
 against the function. Here the crystal is a lookup table of answers the library has seen, so it
-answers only inputs it has already seen. For inputs that do not repeat, you write the rule or have a model
-write a function, and it goes through the same checks: see [How it works](#how-it-works).
+answers only inputs recorded at least three times with the same answer and no other.
+For inputs that do not repeat, you write the rule or have a model
+write a function, and it too has to match your function first: see [How it works](#how-it-works).
 
 <p align="center">
   <a href="#set-it-up-with-your-ai-coding-agent">Agent setup</a> |
@@ -99,7 +100,7 @@ write a function, and it goes through the same checks: see [How it works](#how-i
   <a href="#known-limits">Known limits</a>
 </p>
 
-Version 0.2.0. The library is young, and the API will change before 1.0. Until 1.0 these keep working across releases: the `crystallize` decorator and its parameters, `serve()`, `CrystalRegistry`, `Route`, `Crystal` and `CrystalMiss`, and the command names. Everything else, including the other exported names and the table layout inside `state.db`, may change in a minor release, and the changelog says when it does.
+Version 0.3.0. The library is young, and the API will change before 1.0. Until 1.0 these keep working across releases: the `crystallize` decorator and its parameters, `serve()`, `CrystalRegistry`, `Route`, `Crystal` and `CrystalMiss`, and the command names. Everything else, including the other exported names and the table layout inside `state.db`, may change in a minor release, and the changelog says when it does.
 
 ## Install
 
@@ -211,22 +212,24 @@ The example keeps its store in a temporary folder, which is deleted at the end. 
 give `root` a folder that stays: the store is the file `state.db` there, and a restarted application
 continues from it.
 
-Generating a candidate is the one step that sends your recorded data to a model. It happens only when you call `generate_candidate()` or run `python -m ai_crystallization` yourself, never while you serve. It sends your function's instructions, its input and output schemas and up to 30 recorded inputs with their answers, as stored, so after your redaction function if you set one. They go to the model you pass as `model`, or otherwise to the configured provider, which is Anthropic by default. To keep them on your own machine, pass a local model, as shown under "Use a built-in model".
+Generating a candidate is the one step that sends your recorded data to a model. It happens only when you call `generate_candidate()` or run `python -m ai_crystallization` yourself, never while you serve. It makes up to 5 writing calls by default, and each sends the route's name, your function's instructions, its input and output schemas and up to 30 recorded inputs with their answers, as stored, so after your redaction function if you set one. They go to the model you pass as `model`, or otherwise to the configured provider, which is Anthropic by default. To keep them on your own machine, pass a local model, as shown under "Use a built-in model".
 
 ## How it works
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/how-it-works-dark.svg">
-    <img src="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/how-it-works-light.svg" width="940" alt="Five stages in a row: recorded, scouted, built, shadowing, serving. Your function answers the caller in the first four. In serving, plain code answers and a sample of its answers is compared with your function. One canary disagreement sends the route back to shadowing.">
+    <img src="https://github.com/pyultrasync/ai-crystallization/raw/v0.1.0/assets/how-it-works-light.svg" width="940" alt="Five stages in a row: recorded, scouted, built, shadowing, serving. Your function answers the caller in the first four. In serving, plain code answers and a sample of its answers is compared with your function. For a table, one canary disagreement sends the route back to shadowing.">
   </picture>
 </p>
 
 You decorate a function that calls a model. At first the function answers every call and the
 library records the answers. From the record it builds a *candidate*: plain code that gives the
 same answers. The candidate is compared with your function on real calls, and only after enough
-agreement does it answer by itself. A sample of its answers is still checked against your function,
-and one disagreement takes it out of service.
+agreement does it answer by itself. About 1 answer in 10 is still checked against your function,
+and one disagreement hands the route back to your function; for a function a model wrote it is the
+second in its last 20 comparisons. A table built from the record comes back without that input once
+the new table has earned its own window.
 
 A *route* is one decorated function, stored under its name. It goes through these stages:
 
@@ -238,22 +241,23 @@ A *route* is one decorated function, stored under its name. It goes through thes
 | `serving` | the candidate, now called the *crystal* | a sample of its answers, the *canary*, is compared with your function |
 | `retired` | your function | answers are no longer recorded or compared; no route gets here by itself |
 
-A candidate built from the record keeps learning. An input it does not cover goes to your function
-and is recorded. Once such an input has three identical recorded answers and no different one, the
-library builds a new candidate that covers it too. The new one is compared like the first, and
-meanwhile a crystal that is already serving keeps answering. This needs no command and no extra
+A candidate built from the record keeps learning. An input that no code answers goes to your
+function and is recorded. Once such an input has three identical recorded answers and no different
+one, the library builds a new candidate that covers it too. The new one is compared like the first,
+and meanwhile a crystal that is already serving keeps answering. This needs no command and no extra
 model call.
 
 A candidate comes from one of three places:
 
 - The library builds a lookup table from the record when inputs repeat, as in the quick start. It
   answers only inputs with at least three identical recorded answers and no different one; every
-  other input goes to your function.
+  other input goes to an accepted function a model wrote, if the route has one, and otherwise to
+  your function. The canary still compares about 1 in 10 of the table's answers.
 - You write the rule yourself: see [Bring your own candidate](#bring-your-own-candidate).
 - A model writes a function when inputs rarely repeat. That is one command, which you start and
   which spends model quota: see [Let a model write the candidate](#let-a-model-write-the-candidate).
 
-Whichever it is, it answers only after its own window of matching comparisons.
+Whichever it is, it answers only after its own window of matching comparisons: one for the library's own lookup table on a route that does not redact, 20 for any other, unless you set `min_window`. A function a model wrote has to pass one of the looks of `error_limit` instead: see [Let a model write the candidate](#let-a-model-write-the-candidate).
 
 ## Why not just a cache?
 
@@ -308,7 +312,8 @@ What the library gives that a cache does not:
   stage change with its cause. It does not keep the input of each call, or what code answered
   outside the sample, so it cannot list the outdated answers that went out.
 - **A check that steps back.** About 1 code answer in 10 is compared with your function, and one
-  disagreement hands the route back to your function with no human step. A cache never checks.
+  disagreement hands the route back to your function with no human step; for a function a model wrote
+  it is the second in its last 20 comparisons. A cache never checks.
 - **An undo.** The `retire` command hands a serving route back to your function for good, and
   removing the decorator leaves your function and its callers as they were. The store, with the
   recorded inputs and answers, stays until you delete it.
@@ -336,7 +341,7 @@ two different answers stays with your function for good, and the other inputs ca
 code. The library logs one warning per route and process when the record holds such an input, and
 `report` counts them.
 
-In the same trial a second job was unsteady: sort the merchant name into one of 13 category groups. The model gave its first answer again on 485 of 556 exact repeats (87.2%). Asked again with those instructions removed, the model gave two different answers for 21 of 150 repeated names (14%), against 24 of the same 150 before. An earlier trial ran the same job on October rows. A later recording ran the steady job, the unsteady job and the change test on 1,000 purchase-card rows of Oklahoma counties from 2023, where the model gave its first answer again on about 92% of exact repeats in the unsteady job.
+In the same trial a second job was unsteady: sort the merchant name into one of 13 category groups. The model gave its first answer again on 485 of 556 exact repeats (87.2%). Asked again with those instructions removed, the model gave two different answers for 21 of 150 repeated names from the November and October recordings (14%), against 24 of the same 150 before. An earlier trial ran the same job on October rows. A later recording ran the steady job, the unsteady job and the change test on 1,000 purchase-card rows of Oklahoma counties from 2023, where the model gave its first answer again on about 92% of exact repeats in the unsteady job.
 
 Version 0.2.0 was replayed offline on the recorded model answers of these five jobs and of the steady job and the change test above, with 20 seeds and no model call. This is data the rule was chosen on or the fault was found on, not a new test. Counted on the rows after the first 400, at the seed with the median count of code answers. In a change test, an answer different from the model is an outdated one.
 
@@ -358,11 +363,56 @@ Data: District of Columbia open data, [CC BY 4.0](https://creativecommons.org/li
 
 ## Measured results
 
-There is one live run of the whole loop against a real model, and offline replays of it. Two
-trials on purchase-card data came after it: see [Why not just a cache?](#why-not-just-a-cache) and
-[Who it suits](#who-it-suits).
+There are two runs of the whole loop with a real model: four small text jobs, and an earlier run
+on holiday dates with offline replays of it. Trials on purchase-card data came between
+them: see [Why not just a cache?](#why-not-just-a-cache) and [Who it suits](#who-it-suits).
 
-The live run measured `1a107e2` on 25 December 2026, a development commit from before the first
+### Four small text jobs
+
+On 29 December 2026 the library, with the code of this release and its default settings, ran four
+small text jobs with a real model: write a date as YYYY-MM-DD, pull out a money amount and its
+currency, name one of eight subscription plans, and copy out a reference number. Each job had 490
+calls in a fixed order: 100 recorded first, then 390 more, 45 of them exact repeats of earlier
+inputs. Most of the text was made up by a script, which wrote each job in twelve wordings and
+kept four of them out of the record. For the date, amount and reference jobs, 136 to 141 of the
+490 calls were real sentences from the US Federal Register. `claude-haiku-5-5` answered the calls,
+and `claude-sonnet-5` wrote the functions, in 9 writing calls in all. To make the run repeatable,
+the model first answered all 1,960 calls once, in order. The library then took the same calls in
+the same order, with your function giving back those recorded answers, while the writing calls went
+to the model live. Calls saved counts the calls on which the library did not need your function:
+in use, each would be a model call saved. The run called
+`generate_candidate()` after the 100 recorded calls, and again whenever a function could no longer
+come on. Everything else was the library's own, at its defaults: the 5% error limit and its looks,
+the canary at about 1 code answer in 10, and when each function came on.
+
+| Job | Function came on | Answers from code | Of those, also checked by the model | Calls saved | Answers different from the model |
+| --- | --- | --- | --- | --- | --- |
+| Date | yes, on its second function | 185 | 22 | 163 | 0 |
+| Amount | yes | 221 | 21 | 200 | 0 |
+| Plan | yes | 289 | 30 | 259 | 0 |
+| Reference | for its last 5 calls only, on its second function | 5 | 0 | 5 | 0 |
+| All four | 3 of 4, the fourth for its last 5 calls only | 700 | 73 | 627 of 1,960 | 0 |
+
+An answer from code that the canary also sent to your function would still cost a model call,
+so calls saved are answers from code less those checks. The reference job's function wrote a reference in
+lower case when the text did, where the instruction asked for upper case, and declined the inputs
+in one of the held-back wordings. With 3 differences it needed 286 comparisons before it could come
+on, and it reached them only near the end.
+
+What this does not show:
+
+- No answer from code differed from the model's here. That does not promise zero wrong answers
+  elsewhere. At the 5% limit about 20 wrong answers can leave before a function that turned bad is
+  off, and every comparison is with the model's answer, not with the truth.
+- These are four small format jobs, mostly made-up text, run once. Labelling and routing jobs are
+  a poor fit: see [Who it suits](#who-it-suits).
+- A cache that keeps the first answer would have answered the 45 repeats of each job. A cache that
+  waits for three identical answers would have answered none of them, since no input came three
+  times.
+
+### Holiday dates
+
+The holiday-date run measured `1a107e2` on 25 December 2026, a development commit from before the first
 release that is not in this repository. The task was to return the ISO date for a United States
 federal holiday written in one of three fixed formats ("Monday, January 20, 2025",
 "20 January 2025", "Jan 20, 2025"), from a set of 66 dates. The model was `claude-sonnet-5-5`,
@@ -393,8 +443,8 @@ What this does not show:
   messier job, sorting merchant names into category groups, version 0.2.0 answered fewer calls by
   code than a simple cache in all three replays: see [Who it suits](#who-it-suits).
 - The run went through a command line model client, not the library's own provider client.
-- No saving in time or money has been measured. In the one trial that counted model calls, a
-  simple cache made fewer.
+- No saving in time or money has been measured. In the purchase-card trial that counted model calls,
+  a simple cache made fewer.
 - The canary rate was the default, 0.1. Replayed free with seeds 1 to 50, the canary sampled 0 to
   5 of the 12 serving answers, with a median of 1, and caught the injected wrong answer under all
   50 seeds, after 1 to 42 calls (median 7, and 10 for seed 7). The harness repeats the wrong answer
@@ -413,8 +463,8 @@ and why.
 ## The canary runs in the background
 
 A sampled call returns the crystal's answer at once, and your function then runs on a background
-thread. When the answers disagree, the route goes back to `shadowing` as that run ends, so the
-crystal may answer a few more calls first.
+thread. When the answers disagree, the route goes back to `shadowing` as that run ends, unless
+`error_limit` still allows the difference, so the crystal may answer a few more calls first.
 
 - Call `wait_for_comparisons()` before your program stops, and before you read the result of a
   comparison.
@@ -426,7 +476,8 @@ crystal may answer a few more calls first.
 
 ## Bring your own candidate
 
-The candidate built from the record answers only inputs it has seen. If you know the rule, write it
+The candidate built from the record answers only inputs recorded at least three times with the same
+answer and no other. If you know the rule, write it
 yourself. Raise `CrystalMiss` for an input the rule does not cover, and your function answers it.
 
 ```python
@@ -523,7 +574,8 @@ tried 3 times in all; then the call raises `ModelCallFailed`.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `min_rows` | 20 | recorded calls needed before a candidate is built; one input must also have three identical answers, and on a route that redacts, no repeated input may have two answers; on any other route the calls of such an input do not count |
-| `min_window` | 1 or 20 | matching comparisons needed before a candidate answers: 1 for the library's own lookup table on a route that does not redact, 20 for a candidate that can answer inputs that were not recorded and for any candidate of a route that redacts; a value you set always applies |
+| `min_window` | 1 or 20 | matching comparisons needed before a candidate answers: 1 for the library's own lookup table on a route that does not redact, 20 for a candidate that can answer inputs that were not recorded and for any candidate of a route that redacts; a value you set always applies, except to a function a model wrote with `error_limit` above 0 |
+| `error_limit` | 0.05 | the limit a function a model wrote is tested against, as the share of its answers that differ from yours: 0, or from 0.005 to 0.3; at 0 it needs `min_window` matches and one difference stops it; see [Let a model write the candidate](#let-a-model-write-the-candidate) |
 | `canary_rate` | 0.1 | share of crystal answers also compared with your function; above 0, at most 1 |
 | `canary_rng` | `random.random` | the draw behind that share, for repeatable tests |
 | `auto_advance` | `True` | `False` stops every automatic stage change except the canary's step back |
@@ -626,7 +678,13 @@ answers did not use, call `report_usage()` with the token counts inside your fun
 model call. The estimate does not subtract the canary's background calls to your function, so it
 is not a saving.
 
-`route_status()` returns the stage of each route and every stage change that led to it.
+`route_status()` returns the stage of each route and every stage change that led to it. Once the
+model was asked to write a rule, it also counts those writing calls, rewrites and failed calls
+included, beside the calls your function or model answered. For a route recorded before writing calls
+were counted, it says that earlier ones are unknown. It also says when the newest written rule can no
+longer come on, and suggests a new one only while the route has writing tries left. `status` prints
+this as `the newest written rule can no longer come on`, followed by
+`generate_candidate() can write a new one`.
 
 The installed command prints the same from a terminal. These three only read the store, and call no
 model:
@@ -660,8 +718,11 @@ ai-crystallization retire triage
   imports that module.
 - `promote` moves a route from `shadowing` to `serving`. It needs a window without a
   disagreement: 1 match for a table built from the record on a route that does not redact, and 20 for
-  any other candidate or a route that redacts.
-- `demote` moves a route from `serving` back to `shadowing`.
+  any other candidate or a route that redacts. A function a model wrote must pass a look of the
+  default `error_limit` instead, unless its route is served at limit 0.
+- `demote` moves a route from `serving` back to `shadowing`. It stays there, whatever candidate it
+  gets, until you promote it by hand; `status` shows it as `held by hand`. Direct calls in code hold
+  and release a route in the same way. A step back that the library makes itself does not hold it.
 - `retire` moves a route from `serving` to `retired`, which is final.
 
 No model is called. A refused move prints the reason, exits with 1 and changes nothing; it cannot be
@@ -672,7 +733,7 @@ candidate only when it holds none for the route; otherwise restart it after `bui
 
 ## Let a model write the candidate
 
-When inputs rarely repeat, `generate_candidate()` asks the configured model once for a function that
+When inputs rarely repeat, `generate_candidate()` asks the configured model for a function that
 covers the rule behind the recorded calls. Pass it your decorated function, or name the function on
 the command line:
 
@@ -681,9 +742,52 @@ python -m ai_crystallization myapp.labels:label
 ```
 
 This spends model quota and sends recorded inputs and answers to that model. The function is kept
-only if it reproduces the recorded calls, and it then goes through `shadowing` like any other
-candidate. It may use only a short list of Python features, but this is not a sandbox: read the
-stored source before you restart your application.
+only if it reproduces the recorded calls, with differences allowed up to `error_limit` in the inputs
+the model was not shown, and it is then compared with your function on real calls before it answers
+any. It may use only a short list of Python features, but this is not a sandbox: read the stored
+source before you restart your application.
+
+One `generate_candidate()` call, or one run of the command, can make up to 5 writing calls by
+default. When a function fails the check against the record, the model is asked again and is shown
+first the recorded inputs that function got wrong, except those held back to test it on. It stops at
+the first function that passes. To make a single writing call, set the cap to 1 with `max_tries=1`
+or `--max-tries 1`; it cannot be set above 5.
+
+A written function that differs from yours too often, or fails in a comparison, can no longer come
+on. Call `generate_candidate()` or run the command again, and the model writes a new one. It is
+shown first the inputs the old function got wrong, the newest that fit, each with your function's
+answer. The new function's evidence starts at its registration: no comparison of the old one counts
+for it. A function that can still come on, or that was switched off after it came on, is not written
+again.
+
+A route has at most 5 writing tries in all, over every call and every restart. Each time the model
+is asked to write is one try, the first writing and a failed call included. Once the tries are
+spent, `generate_candidate()` returns `tries_spent` without asking the model, and your function or
+model keeps answering what the table does not. The route gets 5 new tries once a function a model
+wrote comes on. Writing never starts while you serve: only `generate_candidate()` or the command
+starts it.
+
+The table and the written function serve side by side: the table answers first, the written function
+answers what the table declines once it has passed a look of its own, and your function or model
+answers the rest. On a route that redacts, only one of the two serves: the written function replaces
+the table once it has passed a look of its own.
+
+The limit on a function a model wrote is 5% by default (`error_limit`), proven at 95%: if every
+function written for a route differs from yours in 5% or more of its answers, one of them comes on
+in fewer than 5 of 100 cases. That chance covers all 5 writing tries of a route together, until a
+function comes on. From then on the route has 5 new tries and the chance counts anew, as it does
+for a function that was switched off and is compared again. About 20 wrong answers can still leave
+before a function that turned bad is off. The limit does not say how many answers are wrong: the
+comparison is with your function, not with the truth, and once the function answers, only a sample
+is compared.
+
+By default it comes on after 101 comparisons without a difference, 160 with at most 1, 286 with at
+most 3 or 429 with at most 6, and goes off at the second difference in its last 20. Set another
+limit with `@crystallize(..., error_limit=0.02)` or `serve(..., error_limit=0.02)`: 0, or from 0.005
+to 0.3. `error_limit=0` is the strict behaviour: the function needs 20 matches, and one difference
+stops it for good. The limit covers only functions a model wrote. For the table and for a rule you
+register, the canary still compares about 1 in 10 answers, and one difference drops that input from
+the table or takes your rule out of service.
 
 ## Run the whole loop once
 
@@ -702,9 +806,10 @@ at least 41 to finish. Without an inputs file it uses a small sample. An inputs 
 {"task": "Answer exactly billing or support.", "inputs": ["My invoice is wrong", "It crashes"]}
 ```
 
-The run uses the default settings. At the end it forces one demotion, with an answer that is wrong on
-purpose. The report is also written when the run stops early or nothing is promoted. The store is a
-temporary folder, so your own routes are not read or changed. In code, call `run_loop()`.
+The run uses the default settings, except `error_limit=0`. At the end it forces one demotion, with an
+answer that is wrong on purpose. The report is also written when the run stops early or nothing is
+promoted. It gives the number of writing calls beside the other model calls. The store is a temporary
+folder, so your own routes are not read or changed. In code, call `run_loop()`.
 
 ## Safety guarantees
 
@@ -713,17 +818,27 @@ Each guarantee names the test that holds it.
 - While a route is `shadowing`, the caller gets your function's answer, also when the candidate
   raises or returns the wrong type.
   `tests/test_decorator.py::test_bad_candidate_in_shadow_never_reaches_the_caller`
-- While a route is `serving`, your function answers when the crystal declines the input, raises or
-  returns the wrong type.
+- While a route is `serving`, the table answers first, an accepted function a model wrote answers
+  what the table declines, and your function or model answers the rest.
+  `tests/test_waiting_function.py::test_table_answers_first_then_the_function_then_the_model`
+- While a route is `serving`, your function answers when the code asked last declines the input,
+  raises or returns the wrong type.
   `tests/test_decorator.py::test_serving_falls_back_to_the_function`
-- One disagreement or failure in its comparisons keeps a candidate from being promoted.
+- One disagreement or failure in its comparisons keeps a candidate from being promoted. For a
+  function a model wrote, `error_limit` says how many disagreements do.
   `tests/test_promotion_evidence.py::test_one_blocking_row_is_not_hidden_by_misses`
 - A candidate with fewer matches than `min_window` is not promoted, and inputs it declined do not
   count as matches.
   `tests/test_promotion_evidence.py::test_too_few_matches_refuse_whatever_the_misses`
-- When the canary finds a disagreement, the route goes back to `shadowing` and the old comparisons
-  cannot promote that candidate again.
+- When the canary finds a disagreement in an answer of a promoted table or rule of yours, the route
+  goes back to `shadowing` and the old comparisons cannot promote that candidate again.
   `tests/test_serving_canary.py::test_diff_persists_the_demotion_and_blocks_promoting_again`
+- With `error_limit=0`, when the canary finds a disagreement in an answer of a function accepted
+  beside a table, that function never answers again and the table serves on.
+  `tests/test_waiting_function.py::test_contradicted_function_is_silent_for_good_and_the_table_serves_on`
+- At the default `error_limit`, a function a model wrote goes off at the second difference in its
+  last 20 comparisons.
+  `tests/test_error_limit.py::test_at_the_default_the_second_difference_in_20_switches_the_rule_off`
 - When the store cannot be read, your function answers and the fault is logged. A record that cannot
   be written is logged and lost, and the caller still gets the answer. That includes a return to
   `shadowing` after a canary disagreement; the crystal then keeps answering until the next one.
@@ -746,6 +861,8 @@ not with the truth, and a change in your prompt or model can take many calls to 
 
 ## Known limits
 
+- While a table serves a route, the comparisons of a function a model wrote come only from calls the
+  table declines, so on a route with many repeats that function is accepted slowly.
 - A hand-written candidate is not checked again when a helper function it calls or a value it reads
   from its module changes. Such a change does not make it a new candidate, so it keeps serving.
 - A promotion belongs to one exact candidate, and a candidate is told apart by its compiled code,
@@ -760,7 +877,7 @@ not with the truth, and a change in your prompt or model can take many calls to 
   because raising it locks older versions out.
 - Settings passed in code are not stored, so pass the same ones on every start. The command line
   does not know them: `scout` judges with the default `min_rows` and `promote` with the default
-  `min_window`.
+  `min_window` and `error_limit`.
 - An `async def` function can be decorated and is awaited as before, but the store is read and written
   synchronously, so each call briefly blocks the event loop. Generator functions, blocking or async,
   are not supported: `@crystallize` raises `TypeError` for them.
@@ -770,19 +887,17 @@ not with the truth, and a change in your prompt or model can take many calls to 
   the risk of a wrong code answer there and do not remove it.
 - The store is for processes on one machine. Do not put it on a network filesystem.
 - A candidate built automatically starts from the 200 inputs recorded last, and takes those with
-  three identical answers. Older inputs are learned when they come back. The first start on a store
-  of an earlier version reads its records once.
-- Record files of earlier versions, from before `state.db` held everything, are not read.
+  three identical answers. Older inputs are learned when they come back.
 - An input recorded with two different answers is left out of the lookup table for good, so one
   inconsistent answer from your function keeps that input with your function. On a route that
   redacts, one such input keeps the whole route with your function until the first candidate is
   built. After a canary disagreement the route returns to `serving` by itself once the other inputs
   again hold `min_rows` recorded calls and the new table has earned its window. The share that
   returns to your function is the dropped input's share of your calls; other inputs are covered as
-  before. Such
-  a route also cannot get a model-written candidate any more, because generation refuses a record
-  with conflicting answers. The rebuild is pinned by `tests/test_contradiction_rebuild.py` and the
-  refusal by `tests/test_generate.py::test_unusable_corpus_does_not_call_the_model`.
+  before. With `error_limit=0` such a route also cannot get a model-written candidate any more,
+  because generation then refuses a record with conflicting answers. The rebuild is pinned by
+  `tests/test_contradiction_rebuild.py` and the refusal by
+  `tests/test_generate.py::test_unusable_corpus_does_not_call_the_model`.
 
 ## Work on the project
 

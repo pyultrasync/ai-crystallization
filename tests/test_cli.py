@@ -7,7 +7,7 @@ import re
 import sqlite3
 import sys
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,8 @@ from ai_crystallization import (
     render_report,
     route_status,
 )
+from ai_crystallization.__main__ import main as generate_main
+from ai_crystallization.lifecycle import demote_persisted
 from ai_crystallization.shadow import ShadowRow, append_row
 from ai_crystallization.state import StateStore, StoredCandidate
 
@@ -129,6 +131,16 @@ def test_the_help_of_report_says_who_answered_and_claims_no_saving(capsys, argv)
     text = " ".join(capsys.readouterr().out.split())  # the help wraps at the terminal width
     assert "who answered each route's calls" in text
     assert "sav" not in text  # neither "what that saved" nor any other saving claim
+
+
+@pytest.mark.parametrize("main", [cli.main, generate_main])
+def test_the_help_says_that_a_function_and_the_table_serve_side_by_side(capsys, main):
+    with pytest.raises(SystemExit) as stopped:
+        main(["--help"])
+
+    assert stopped.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())  # the help wraps at the terminal width
+    assert "the table of recorded answers serve side by side: the table answers first." in text
 
 
 def test_status_prints_what_route_status_returns(tmp_path, announced, capsys):
@@ -437,6 +449,64 @@ def test_demote_hands_the_next_call_back_to_the_function(tmp_path, capsys):
 
     assert triage("a") == "A"
     assert asked == ["a"] * 5
+
+
+def test_a_demoted_route_is_held_until_the_promote_command(tmp_path, capsys):
+    asked = []
+
+    def program(name: str) -> Callable[[str], str]:
+        @crystallize(
+            crystals=CrystalRegistry(),
+            root=tmp_path,
+            name=name,
+            min_rows=3,
+            min_window=4,
+            canary_rng=lambda: 0.99,  # no background check
+        )
+        def answer(ticket: str) -> str:
+            asked.append(name)
+            return ticket.upper()
+
+        return answer
+
+    def status(name: str) -> list[str]:
+        return _output(capsys, "status", name, "--state", str(tmp_path)).splitlines()
+
+    held, free = program("held"), program("free")
+    for _ in range(8):
+        held("a")
+        free("a")
+    assert [status(name)[0] for name in ("held", "free")] == ["held: serving", "free: serving"]
+
+    _output(capsys, "demote", "held", "--state", str(tmp_path))
+    store = StateStore(tmp_path / "state.db")
+    store.load()
+    demote_persisted(store, "free", Stage.SERVING, cause=StageCause.CANARY_DIFF)
+    before = status("held")
+    assert (before[0], len(before)) == ("held: shadowing (held by hand)", 6)
+
+    asked.clear()
+    for function in (held, free, program("held")):  # the last one is a restarted program
+        for _ in range(5):
+            function("a")
+    assert (asked.count("held"), asked.count("free")) == (10, 4)
+    assert status("held") == before
+    assert status("free")[0] == "free: serving"
+
+    _output(capsys, "promote", "held", "--state", str(tmp_path))
+    assert status("held")[0] == "held: serving"
+    asked.clear()
+    assert held("a") == "A"
+    assert asked == []
+
+
+def test_the_help_of_demote_says_that_it_holds(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["demote", "--help"])
+
+    assert stopped.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())  # the help wraps at the terminal width
+    assert "stays until you promote it by hand" in text
 
 
 def test_promote_needs_one_match_for_a_table_and_twenty_when_redacting(folder, capsys):

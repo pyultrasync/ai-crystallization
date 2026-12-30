@@ -284,6 +284,47 @@ def test_canary_diff_still_demotes_the_promoted_candidate(tmp_path):
     assert app.promoted() == second
 
 
+def test_direct_demotion_holds_any_candidate_until_a_direct_promotion(tmp_path):
+    app = App(tmp_path)
+    first = _serving(app)
+    demote_persisted(app.store(), "greet", Stage.SERVING)
+    assert [app.answered_live("Amir") for _ in range(5)] == [True] * 5
+    by_hand = app.register(_hand_written)
+    assert [app.answered_live("Bea") for _ in range(5)] == [True] * 5
+
+    window = shadow_window(app.shadow, "greet")
+    assert by_hand != first
+    assert (window.candidate, window.matches, window.clean) == (by_hand, 5, True)
+    assert (app.state().stage, app.state().held) == ("shadowing", True)
+
+    with pytest.raises(TransitionRefused):
+        advance_persisted(app.store(), "greet", Stage.SHADOWING, window=window, min_window=6)
+    assert app.state().held is True
+    advance_persisted(app.store(), "greet", Stage.SHADOWING, window=window, min_window=3)
+    assert (app.state().stage, app.state().held) == ("serving", False)
+    assert not app.answered_live("Bea")
+
+
+def test_canary_demotion_after_a_promotion_by_hand_does_not_hold(tmp_path):
+    app = App(tmp_path)
+    _serving(app)
+    demote_persisted(app.store(), "greet", Stage.SERVING)
+    for name in ("Bea", "Amir"):
+        assert [app.answered_live(name) for _ in range(3)] == [True] * 3
+    window = shadow_window(app.shadow, "greet")
+    advance_persisted(app.store(), "greet", Stage.SHADOWING, window=window, min_window=3)
+
+    app.settings["canary_rng"] = lambda: 0.0
+    app.prefix = "changed"
+    app.call("Amir")
+    wait_for_comparisons()
+    assert (app.state().stage, app.state().held) == ("shadowing", False)
+
+    app.settings["canary_rng"] = lambda: 0.99
+    app.prefix = "hello"
+    assert [app.answered_live("Bea") for _ in range(5)] == [True] * 4 + [False]
+
+
 def test_switch_is_one_stored_change(tmp_path):
     app = App(tmp_path)
     _serving(app)
