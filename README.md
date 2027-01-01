@@ -14,10 +14,29 @@
 </p>
 
 Many applications ask a language model the same small question again and again, such as putting a date
-in a standard format. This Python library compares plain code with the model's answers. Once the code
-has matched often enough, it answers in the model's place.
+in a standard format. This Python library compares plain code with the model's answers. Code that has
+matched often enough answers in the model's place.
 
 You add one decorator to a function you already have.
+
+In [one test](#results) on four small jobs, mostly made-up text, code gave 700 of 1,960 answers. None
+differed from the model's. Elsewhere, about 20 wrong answers can go out before a written function that turned
+bad is switched off.
+
+## Features
+
+- **New inputs.** `generate_candidate()` asks a model for a function that can answer unseen inputs. No
+  other step sends recorded data to a model.
+- **An error limit.** If a function a model wrote differs from yours in 5% or more of its answers,
+  the chance that it is switched on is below 5 in 100. Change the limit with `error_limit`; 0 is
+  strict.
+- **Undo.** `ai-crystallization demote` hands the job back to your function.
+
+## When to use it
+
+It fits jobs with one right answer that code can work out from the input: dates, amounts, codes. Sorting
+and labelling fit poorly, because models often change their answer. If inputs repeat exactly, a cache is
+simpler.
 
 ## Example
 
@@ -91,15 +110,6 @@ About 1 code answer in 10 is compared with your function. A wrong table entry is
 rule is switched off at its first difference, a function a model wrote at the second in its last 20
 checks.
 
-## Features
-
-- **New inputs.** `generate_candidate()` asks a model for a function that can answer unseen inputs. No
-  other step sends recorded data to a model.
-- **An error limit.** If a function a model wrote differs from yours in 5% or more of its answers,
-  the chance that it is switched on is below 5 in 100. Change the limit with `error_limit`; 0 is
-  strict.
-- **Undo.** `ai-crystallization demote` hands the job back to your function.
-
 ## Results
 
 We ran four small text jobs, 490 calls each, mostly on made-up text, against answers recorded from a
@@ -112,31 +122,31 @@ real model. A model wrote the functions in 9 more calls.
 | Subscription plan | 289 | 259 | 0 |
 | Reference number | 5 | 5 | 0 |
 
-The reference functions did not always match the model, so the library held them back until the end.
+The library held the reference function back until the end, as it did not always match the model.
 [Full results](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/results.md).
 
-## When to use it
+## Before you use it
 
-It fits jobs where code can work out the one right answer from the input: dates, amounts, codes.
-Sorting and labelling are a poor fit, because models often change their answer. If your inputs repeat
-exactly, a cache is simpler.
-
-## Limits
-
-- Code is compared with your function, not with the truth. It repeats the model's steady mistakes.
-- About 20 wrong answers can go out before a written function that turned bad is switched off.
-- Once code answers, your function runs for a sample of calls. Do not wrap one that also
-  saves data.
-- It needs a plain function with type annotations, not a method or a generator.
-- Code a model wrote runs in your application without a sandbox. Read it before use.
+- Once code answers, your function runs for a sample of calls. Do not wrap one that saves data.
+- Code a model wrote runs without a sandbox. Read it before use.
 - If you change your prompt or model, give the function a new `name`, or old answers can continue.
-- Inputs and answers are stored as plain text on your machine. Hide sensitive values with `redact`.
+- Inputs and answers are stored as plain text. Hide sensitive values with `redact`.
 - The API may change before version 1.0.
 
-[Safety](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/safety.md) lists every limit, and the
-[guide](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/guide.md) every setting.
-[Open an issue](https://github.com/pyultrasync/ai-crystallization/issues) or report a
-vulnerability [in private](https://github.com/pyultrasync/ai-crystallization/blob/main/SECURITY.md).
+More: [safety](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/safety.md),
+[settings](https://github.com/pyultrasync/ai-crystallization/blob/main/docs/guide.md),
+[reporting a vulnerability](https://github.com/pyultrasync/ai-crystallization/blob/main/SECURITY.md).
+
+## Where it can improve
+
+[Open an issue](https://github.com/pyultrasync/ai-crystallization/issues) if you can help.
+
+- **Steady mistakes.** Code repeats them, as it is compared with your function, not the truth. Known
+  right answers would help.
+- **Slow detection.** Needed: a check that stops a bad function sooner.
+- **Harder formats.** Code answered 5 of 490 reference number calls. Better functions would help.
+- **Evidence.** Needed: tests on real text.
+- **Methods and generators.** Only plain functions with type annotations work.
 
 ## Licence
 
