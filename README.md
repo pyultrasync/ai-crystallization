@@ -20,8 +20,8 @@ matched often enough answers in the model's place.
 You add one decorator to a function you already have.
 
 In [one test](#results) on four small jobs, mostly made-up text, code gave 700 of 1,960 answers. None
-differed from the model's. Elsewhere, about 20 wrong answers can go out before a written function that turned
-bad is switched off.
+differed from the model's. If a function a model wrote later turns bad, about 20 wrong answers can go out
+before it is switched off.
 
 ## Features
 
